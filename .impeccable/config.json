@@ -1,0 +1,44 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "tracking.html"
+        ],
+        "createdAt": "2026-12-12T17:42:05.221Z",
+        "reason": "Codex 核查，skeleton-loading 只在等待查询时扫过占位条，时间线由用户手动滚动。"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "tracking.html"
+        ],
+        "createdAt": "2026-12-12T17:42:05.307Z",
+        "reason": "Codex 核查，页面使用浅色渐变背景，主按钮阴影向下偏移 10px。"
+      },
+      {
+        "rule": "kicker-above-heading",
+        "value": "*",
+        "files": [
+          "tracking.html"
+        ],
+        "createdAt": "2026-12-12T17:42:05.393Z",
+        "reason": "Codex 按保持原有效果的要求保留 410d766 已有的 Tracking Desk、Private Lookup 和 Lookup Result 三处区段标签。"
+      },
+      {
+        "rule": "nested-cards",
+        "value": "*",
+        "files": [
+          "tracking.html"
+        ],
+        "createdAt": "2026-12-12T17:42:05.473Z",
+        "reason": "Codex 核查，原有内层区域分隔查询输入与实时结果，加载提示无阴影，按保持原有效果的要求保留。"
+      }
+    ]
+  }
+}
