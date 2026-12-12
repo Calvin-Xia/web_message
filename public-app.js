@@ -1,13 +1,23 @@
-import { distressTypeLabels, sceneTagLabels } from './src/shared/labels.js';
+import { categoryLabels, distressTypeLabels, priorityLabels, sceneTagLabels, statusLabels } from './src/shared/labels.js';
 import { normalizeSceneHeat } from './src/shared/campusMapHeat.js';
 import { formatSvgNumber, geometryToPath, geometryToPoint } from './src/shared/campusMapGeometry.js';
 import { CAMPUS_MAP_VIEWBOX, createCampusProjector } from './src/shared/campusMapProjection.js';
 import { CAMPUS_MAP_DATA_ERROR_MESSAGE, readCampusMapResponse } from './src/shared/campusMapResponse.js';
-import { renderSkeleton, retryFetch } from './frontend-ux.js';
+import {
+  escapeHtml,
+  formatDate,
+  highlightText,
+  loadStorageArray,
+  renderFeedbackBox,
+  renderPagination,
+  renderSkeleton,
+  retryFetchWithTimeout,
+  saveStorageArray,
+  setButtonBusy,
+} from './frontend-ux.js';
 
 const API_BASE = '/v1/api';
 const CAMPUS_MAP_URL = '/storage/campus-care-map.json';
-const REQUEST_TIMEOUT = 12000;
 const SEARCH_HISTORY_KEY = 'public-search-history';
 const MAX_HISTORY_ITEMS = 8;
 const PUBLIC_LIST_PAGE_SIZE = 5;
@@ -21,27 +31,6 @@ const STUDENT_ID_PATTERN = /^\d{4}$|^\d{5}$|^\d{13}$/;
 const CONTENT_MIN_LENGTH = 10;
 const CONTENT_MAX_LENGTH = 2000;
 const CLEARABLE_FILTER_KEYS = new Set(['q', 'status', 'category', 'startDate', 'endDate', 'sort']);
-const statusLabels = {
-  submitted: '已提交',
-  in_review: '审核中',
-  in_progress: '处理中',
-  resolved: '已解决',
-  closed: '已关闭',
-};
-const categoryLabels = {
-  academic: '学业相关',
-  facility: '设施问题',
-  service: '服务咨询',
-  complaint: '投诉建议',
-  counseling: '心理咨询',
-  other: '其他',
-};
-const priorityLabels = {
-  low: '低',
-  normal: '普通',
-  high: '高',
-  urgent: '紧急',
-};
 const state = {
   page: 1,
   pageSize: PUBLIC_LIST_PAGE_SIZE,
@@ -53,120 +42,13 @@ const state = {
   insights: null,
   campusHeat: normalizeSceneHeat([]),
   campusMap: null,
+  campusFeatures: new Map(),
   campusMapStatus: 'idle',
 };
 let debounceTimer = 0;
 
-function loadStorageArray(key) {
-  try {
-    const value = window.localStorage.getItem(key);
-    const parsed = value ? JSON.parse(value) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveStorageArray(key, value) {
-  window.localStorage.setItem(key, JSON.stringify(value));
-}
-
-function escapeHtml(value) {
-  const div = document.createElement('div');
-  div.textContent = value ?? '';
-  return div.innerHTML;
-}
-
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function prefersReducedMotion() {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
-function renderFeedbackBox(message, type = 'info') {
-  const tone = {
-    success: 'feedback-box--success',
-    error: 'feedback-box--error',
-    info: 'feedback-box--info',
-    loading: 'feedback-box--loading',
-  };
-  const role = type === 'error' ? 'alert' : 'status';
-  const content = type === 'loading'
-    ? `<span class="loading-dots">${escapeHtml(message)}</span>`
-    : escapeHtml(message);
-  return `<div class="feedback-box ${tone[type] || tone.info}" role="${role}">${content}</div>`;
-}
-
-function setButtonBusy(button, busy, loadingText, idleText = button.dataset.originalText || button.textContent.trim()) {
-  if (!(button instanceof HTMLElement)) {
-    return;
-  }
-
-  if (busy) {
-    const width = Math.ceil(button.getBoundingClientRect().width);
-    if (width > 0) {
-      button.style.width = `${width}px`;
-    }
-    button.dataset.originalText = idleText;
-    button.disabled = true;
-    button.classList.add('button-busy');
-    button.setAttribute('aria-busy', 'true');
-    button.textContent = loadingText;
-    return;
-  }
-
-  button.disabled = false;
-  button.classList.remove('button-busy');
-  button.removeAttribute('aria-busy');
-  button.style.width = '';
-  button.textContent = idleText;
-}
-
-function highlightText(value, query) {
-  const safeValue = escapeHtml(value ?? '');
-  const normalized = String(query || '').trim();
-  if (!normalized) {
-    return safeValue;
-  }
-
-  const tokens = Array.from(new Set(normalized.split(/\s+/).filter(Boolean).map(escapeRegExp)));
-  if (tokens.length === 0) {
-    return safeValue;
-  }
-
-  return safeValue.replace(new RegExp(`(${tokens.join('|')})`, 'ig'), '<mark class="highlight-mark">$1</mark>');
-}
-
-function formatDate(value) {
-  if (!value) {
-    return '-';
-  }
-
-  return new Date(value).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-}
-
-async function fetchWithTimeout(url, options = {}, timeout = REQUEST_TIMEOUT) {
-  const request = async () => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), timeout);
-    try {
-      return await fetch(url, { ...options, signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  const method = String(options.method || 'GET').toUpperCase();
-  return method === 'GET' ? retryFetch(request) : request();
 }
 
 function showNotification(message, type = 'error') {
@@ -469,35 +351,6 @@ function clearFilter(key) {
   syncAdvancedPublicFiltersState();
 }
 
-function renderPagination(container, pagination, onChange) {
-  if (!pagination || pagination.totalPages <= 1) {
-    container.innerHTML = '';
-    return;
-  }
-
-  const { page, totalPages } = pagination;
-  const buttons = [];
-  const start = Math.max(1, page - 2);
-  const end = Math.min(totalPages, start + 4);
-
-  buttons.push(`<button class="ghost-button rounded-full px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40" data-page="${page - 1}" aria-label="上一页" ${page === 1 ? 'disabled' : ''}>上一页</button>`);
-  for (let current = start; current <= end; current += 1) {
-    const active = current === page;
-    buttons.push(`<button class="rounded-full px-4 py-2 text-sm font-semibold ${active ? 'bg-[#172033] text-white' : 'ghost-button text-[#172033]'}" data-page="${current}" aria-label="第 ${current} 页" ${active ? 'aria-current="page" disabled' : ''}>${current}</button>`);
-  }
-  buttons.push(`<button class="ghost-button rounded-full px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40" data-page="${page + 1}" aria-label="下一页" ${page === totalPages ? 'disabled' : ''}>下一页</button>`);
-  container.innerHTML = `<nav class="flex flex-wrap items-center justify-center gap-2" aria-label="公开列表分页">${buttons.join('')}</nav>`;
-
-  container.querySelectorAll('button[data-page]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const nextPage = Number(button.dataset.page);
-      if (Number.isFinite(nextPage) && nextPage >= 1 && nextPage <= totalPages && nextPage !== page) {
-        onChange(nextPage);
-      }
-    });
-  });
-}
-
 function renderSummary(pagination, filters) {
   const headline = filters.q ? `找到 ${pagination.total} 条公开同步` : `共 ${pagination.total} 条公开同步`;
   const scope = filters.q ? `关键词 ${filters.q}` : '默认按最近更新浏览';
@@ -579,9 +432,7 @@ function renderPublicList(items, pagination) {
     `;
   }).join('');
 
-  renderPagination(paginationContainer, pagination, (nextPage) => {
-    loadPublicList(nextPage);
-  });
+  renderPagination(paginationContainer, pagination, '公开列表分页', loadPublicList);
 }
 
 function renderKnowledgeBase() {
@@ -631,7 +482,7 @@ async function loadKnowledgeBase() {
   renderKnowledgeBase();
 
   try {
-    const response = await fetchWithTimeout(`${API_BASE}/knowledge`);
+    const response = await retryFetchWithTimeout(`${API_BASE}/knowledge`);
     const result = await response.json();
     if (!response.ok || !result.success) {
       throw new Error(result.error || '知识库加载失败');
@@ -796,7 +647,7 @@ function renderCampusMap() {
 
 async function loadCampusMap() {
   if (state.campusMapStatus === 'loaded') {
-    renderCampusMap();
+    setCampusFeatureDetail(null);
     return;
   }
 
@@ -808,9 +659,10 @@ async function loadCampusMap() {
   renderCampusMapFeedback('正在加载校园地图', 'loading');
 
   try {
-    const response = await fetchWithTimeout(CAMPUS_MAP_URL, { cache: 'force-cache' });
+    const response = await retryFetchWithTimeout(CAMPUS_MAP_URL, { cache: 'force-cache' });
     const campusMap = await readCampusMapResponse(response);
     state.campusMap = campusMap;
+    state.campusFeatures = new Map(campusMap.features.map((feature) => [feature.id, feature]));
     state.campusMapStatus = 'loaded';
     renderCampusMap();
   } catch (error) {
@@ -834,7 +686,7 @@ function findCampusFeatureFromEvent(event) {
   }
 
   const featureId = shape.getAttribute('data-campus-feature-id');
-  return state.campusMap?.features?.find((feature) => feature.id === featureId) || null;
+  return state.campusFeatures.get(featureId) || null;
 }
 
 function handleCampusMapInteraction(event) {
@@ -890,7 +742,7 @@ async function loadInsights() {
   container.innerHTML = renderFeedbackBox('正在加载热区', 'loading');
 
   try {
-    const response = await fetchWithTimeout(`${API_BASE}/insights`, { cache: 'no-store' });
+    const response = await retryFetchWithTimeout(`${API_BASE}/insights`, { cache: 'no-store' });
     const result = await response.json();
     if (!response.ok || !result.success) {
       throw new Error(result.error || '热区加载失败');
@@ -915,7 +767,7 @@ async function loadPublicList(page = 1) {
   list.innerHTML = renderSkeleton('list', 3);
 
   try {
-    const response = await fetchWithTimeout(`${API_BASE}/issues?${buildQuery(page)}`);
+    const response = await retryFetchWithTimeout(`${API_BASE}/issues?${buildQuery(page)}`);
     const result = await response.json();
 
     if (!response.ok || !result.success) {
@@ -1017,7 +869,7 @@ async function handleSubmit(event) {
   setButtonBusy(button, true, '提交中...');
 
   try {
-    const response = await fetchWithTimeout(`${API_BASE}/issues`, {
+    const response = await retryFetchWithTimeout(`${API_BASE}/issues`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

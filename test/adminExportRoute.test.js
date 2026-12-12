@@ -68,7 +68,9 @@ function createExportDbMock({ total = 0, batches = [], notes = [], replies = [],
         return {
           bind(...bindings) {
             record.bindings = bindings;
-            const issueIds = new Set(bindings);
+            expect(sql).toContain('json_each(?)');
+            expect(bindings).toHaveLength(1);
+            const issueIds = new Set(JSON.parse(bindings[0]));
             return {
               all: async () => ({
                 results: rawNestedRows ? notes : notes.filter((item) => issueIds.has(item.issue_id)),
@@ -82,7 +84,9 @@ function createExportDbMock({ total = 0, batches = [], notes = [], replies = [],
         return {
           bind(...bindings) {
             record.bindings = bindings;
-            const issueIds = new Set(bindings);
+            expect(sql).toContain('json_each(?)');
+            expect(bindings).toHaveLength(1);
+            const issueIds = new Set(JSON.parse(bindings[0]));
             return {
               all: async () => ({
                 results: rawNestedRows ? replies : replies.filter((item) => issueIds.has(item.issue_id)),

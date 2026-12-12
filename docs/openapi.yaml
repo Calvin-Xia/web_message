@@ -4,7 +4,7 @@ info:
   description: |
     校园心理健康反馈平台 3.0 API 文档。
 
-    所有响应使用 `{ success, data }` 或 `{ success, error }` 包装。
+    常规响应使用 `{ success, data }` 或 `{ success, error }` 包装，文件导出和限流另有格式。
     `/v1` 是当前规范版本；旧 `/api/*` 路径通过 308 跳转兼容。
     管理端接口支持管理员 JWT，也兼容共享密钥 Bearer 认证。
   version: 3.0.0
@@ -1113,8 +1113,16 @@ components:
               type: string
               nullable: true
         updatedAt:
-          type: string
-          format: date-time
+          description: 按问题 ID 提交各自的原始时间戳。键必须覆盖且仅包含去重后的 issueIds。单个时间戳对全部记录生效。
+          oneOf:
+            - type: string
+              format: date-time
+            - type: object
+              minProperties: 1
+              maxProperties: 100
+              additionalProperties:
+                type: string
+                format: date-time
     User:
       type: object
       required: [id, username, displayName, role, isEnabled, createdAt, updatedAt]

@@ -4,6 +4,9 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.js'],
     environment: 'node',
+    // Avoid oversubscribing CPU-heavy password tests on high-core-count hosts.
+    minWorkers: 1,
+    maxWorkers: 4,
     coverage: {
       provider: 'v8',
       reportsDirectory: './output/coverage',

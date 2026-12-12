@@ -325,8 +325,10 @@ export const batchUpdateSchema = z.object({
     .max(100, '一次最多批量更新100个问题')
     .transform((ids) => Array.from(new Set(ids))),
   updates: batchUpdateFieldsSchema,
-  updatedAt: timestampSchema,
-}).strict();
+  updatedAt: z.union([timestampSchema, z.record(z.string().regex(/^[1-9][0-9]*$/), timestampSchema)]),
+}).strict().refine(({ issueIds, updatedAt }) => typeof updatedAt === 'string' || (
+  Object.keys(updatedAt).length === issueIds.length && issueIds.every((id) => Object.hasOwn(updatedAt, id))
+), { message: '请为每个问题提供对应的更新时间' });
 
 const slaRuleBaseSchema = z.object({
   name: z.string().trim().min(1, '规则名称不能为空').max(100, '规则名称不能超过100个字符'),

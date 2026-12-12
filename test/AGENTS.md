@@ -8,8 +8,10 @@ Vitest test files covering API routes, shared helpers, middleware, and frontend 
 test/
 ├── helpers/
 │   └── fakeCloudflare.js   # D1/KV/env test doubles
-├── *.test.js               # 38 test files (flat, no subdirs)
+├── *.test.js               # Vitest test files
 ```
+
+Use `test/issueSql.test.js` for real in-memory SQLite validation of SQL, transaction rollback and binding counts. Run the build before frontend artifact checks.
 
 ## FakeCloudflare API
 
@@ -43,7 +45,7 @@ import { onRequest } from '../functions/api/issues.js';
 import { createAppEnv } from './helpers/fakeCloudflare.js';
 
 const response = await onRequest({
-  request: new Request('http://localhost/api/issues', { method: 'POST', ... }),
+  request: new Request('http://localhost/v1/api/issues', { method: 'POST', ... }),
   env: createAppEnv(),
   params: { trackingCode: '...' },
 });
@@ -82,6 +84,7 @@ expect(html).toContain('data-side-nav-shell');
 
 ## Coverage
 
+- Vitest uses up to four workers to avoid contention during password tests.
 - Provider: v8
 - Targets: `functions/api/**/*.js`, `src/shared/**/*.js`
 - Thresholds: 80% lines/statements/functions, 60% branches

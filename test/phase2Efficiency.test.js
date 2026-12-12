@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { onRequest as publicIssuesRequest } from '../functions/api/issues.js';
-import { onRequest as batchIssuesRequest } from '../functions/api/admin/issues/batch.js';
 import { onRequest as slaRulesRequest } from '../functions/api/admin/sla/rules.js';
 import { onRequest as slaRuleDetailRequest } from '../functions/api/admin/sla/rules/[id].js';
 import { onRequest as assignRulesRequest } from '../functions/api/admin/assign-rules.js';
@@ -196,40 +195,6 @@ describe('phase 2 admin APIs', () => {
     expect(env.DB.adminActions.at(-1).action_type).toBe('assign_rule_deleted');
   });
 
-  it('batch-updates issues and returns failures for illegal transitions', async () => {
-    const env = createAppEnv();
-    seedIssue(env, { id: 1, status: 'submitted' });
-    seedIssue(env, { id: 2, tracking_code: 'BCDE34FG', status: 'closed' });
-
-    const response = await batchIssuesRequest({
-      request: adminRequest('http://localhost/api/admin/issues/batch', {
-        method: 'POST',
-        body: {
-          issueIds: [1, 2],
-          updates: {
-            status: 'in_review',
-            priority: 'high',
-            assignedTo: 'handler1',
-          },
-          updatedAt: '2026-06-05T08:00:00.000Z',
-        },
-      }),
-      env,
-      params: {},
-    });
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(payload.data.updatedCount).toBe(1);
-    expect(payload.data.failedIds).toEqual([2]);
-    expect(env.DB.issues[0]).toMatchObject({
-      status: 'in_review',
-      priority: 'high',
-      assigned_to: 'handler1',
-    });
-    expect(env.DB.issues[0].assigned_at).toBeTruthy();
-  });
-
   it('returns assignment statistics grouped by handler', async () => {
     const env = createAppEnv();
     env.DB.adminUsers.push({
@@ -250,6 +215,7 @@ describe('phase 2 admin APIs', () => {
       status: 'resolved',
     });
 
+    seedIssue(env, { assigned_to: 'handler1' });
     const response = await assignStatsRequest({
       request: adminRequest('http://localhost/api/admin/assign-stats?period=week'),
       env,
@@ -258,7 +224,8 @@ describe('phase 2 admin APIs', () => {
     const payload = await response.json();
 
     expect(response.status).toBe(200);
-    expect(payload.data.summary.totalIssues).toBe(1);
+    expect(payload.data.summary.totalIssues).toBe(2);
+    expect(payload.data.trend).toEqual([{ period: '2026-W23', created: 2, resolved: 1 }]);
     expect(payload.data.handlers[0]).toMatchObject({
       username: 'handler1',
       displayName: '处理员1',

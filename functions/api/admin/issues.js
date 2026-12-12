@@ -58,16 +58,9 @@ export async function onRequest(context) {
     const orderBy = resolveAdminOrderBy(query, { tableAlias: 'issues' });
     const filteredIssuesSql = `SELECT issues.* FROM issues ${whereSql}`;
 
-    const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS total FROM (${filteredIssuesSql}) filtered_issues`)
-      .bind(...bindings)
-      .first();
-    const total = Number(totalRow?.total) || 0;
-
     const listRows = await env.DB.prepare(`
       SELECT
         issues.*,
-        EXISTS (SELECT 1 FROM issue_internal_notes notes WHERE notes.issue_id = issues.id) AS has_notes,
-        EXISTS (SELECT 1 FROM issue_updates replies WHERE replies.issue_id = issues.id AND replies.update_type = 'public_reply') AS has_replies,
         (SELECT COUNT(*) FROM issue_internal_notes notes WHERE notes.issue_id = issues.id) AS note_count,
         (SELECT COUNT(*) FROM issue_updates replies WHERE replies.issue_id = issues.id AND replies.update_type = 'public_reply') AS reply_count
       FROM issues
@@ -94,6 +87,7 @@ export async function onRequest(context) {
       .bind(...bindings)
       .first();
 
+    const total = Number(statsRow?.total) || 0;
     const assigneeRows = await env.DB.prepare(`
       SELECT username
       FROM admin_users
@@ -105,7 +99,7 @@ export async function onRequest(context) {
       items: (listRows.results || []).map(mapAdminIssue),
       pagination: createPagination(query.page, query.pageSize, total),
       stats: {
-        total: Number(statsRow?.total) || 0,
+        total,
         pendingCount: Number(statsRow?.pending_count) || 0,
         todayNewCount: Number(statsRow?.today_new_count) || 0,
         weekResolvedCount: Number(statsRow?.week_resolved_count) || 0,

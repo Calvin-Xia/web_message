@@ -11,6 +11,7 @@ export default [
     ignores: [
       'node_modules/**',
       'output/**',
+      'dist/**',
       'coverage/**',
       'docs/swagger/swagger-ui-bundle.js',
       'docs/swagger/swagger-ui-standalone-preset.js',

@@ -3,11 +3,12 @@ import { getAdminCorsPolicy } from '../../../src/shared/corsConfig.js';
 import { successResponse, errorResponse, createOptionsResponse, methodNotAllowedResponse } from '../../../src/shared/response.js';
 import { checkAdminRateLimit } from '../../../src/shared/rateLimit.js';
 import { adminMetricsQuerySchema, formatZodError } from '../../../src/shared/validation.js';
-import { buildDateWhereClause, calculatePercentiles } from '../../../src/shared/issueQueries.js';
+import { buildDateWhereClause } from '../../../src/shared/issueQueries.js';
 import { CATEGORY_VALUES, DISTRESS_TYPE_VALUES, PRIORITY_VALUES, SCENE_TAG_VALUES, STATUS_VALUES } from '../../../src/shared/constants.js';
 
 const ALLOWED_METHODS = 'GET, OPTIONS';
 const METRICS_CACHE_TTL_MS = 300000;
+const MAX_CACHE_ENTRIES = 64;
 const METRICS_CACHE = globalThis.__ISSUE_METRICS_CACHE__ ?? (globalThis.__ISSUE_METRICS_CACHE__ = new Map());
 const TREND_RANGE_DAYS = {
   day: 13,
@@ -95,35 +96,11 @@ function getTrendConfig(period) {
 }
 
 function buildScopedWhere(scope, column, { requireNotNull = false } = {}) {
-  const clauses = [];
-  const bindings = [];
-
+  const result = buildDateWhereClause(scope, { column, tableAlias: '' });
   if (requireNotNull) {
-    clauses.push(`${column} IS NOT NULL`);
+    result.whereSql = appendWhereConditions(result.whereSql, [`${column} IS NOT NULL`]);
   }
-
-  if (scope.startDate) {
-    clauses.push(`date(${column}) >= date(?)`);
-    bindings.push(scope.startDate);
-  }
-
-  if (scope.endDate) {
-    clauses.push(`date(${column}) <= date(?)`);
-    bindings.push(scope.endDate);
-  }
-
-  return {
-    whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
-    bindings,
-  };
-}
-
-function getAverage(values) {
-  if (!values.length) {
-    return 0;
-  }
-
-  return Math.round(values.reduce((total, value) => total + value, 0) / values.length);
+  return result;
 }
 
 function appendWhereConditions(whereSql, conditions) {
@@ -136,21 +113,32 @@ function appendWhereConditions(whereSql, conditions) {
   return whereSql ? `${whereSql} AND ${suffix}` : `WHERE ${suffix}`;
 }
 
-async function getDurationSamples(db, scope, targetColumn) {
+async function getDurationStats(db, scope, targetColumn) {
   const { whereSql, bindings } = buildScopedWhere(scope, 'created_at');
   const scopedWhere = appendWhereConditions(whereSql, [`${targetColumn} IS NOT NULL`]);
 
-  const rows = await db.prepare(`
-    SELECT CAST(strftime('%s', ${targetColumn}) AS INTEGER) - CAST(strftime('%s', created_at) AS INTEGER) AS duration
-    FROM issues
-    ${scopedWhere}
-  `)
-    .bind(...bindings)
-    .all();
+  // The first value reaching each cumulative fraction is the nearest-rank percentile.
+  // Return a single summary row, even for an unbounded dashboard query.
+  const row = await db.prepare(`
+    WITH samples AS (
+      SELECT CAST(strftime('%s', ${targetColumn}) AS INTEGER)
+           - CAST(strftime('%s', created_at) AS INTEGER) AS duration
+      FROM issues ${scopedWhere}
+    ), ranked AS (
+      SELECT duration, CUME_DIST() OVER (ORDER BY duration) AS fraction
+      FROM samples WHERE duration >= 0
+    )
+    SELECT AVG(duration) AS average,
+      MIN(duration) FILTER (WHERE fraction >= 0.50) AS p50,
+      MIN(duration) FILTER (WHERE fraction >= 0.75) AS p75,
+      MIN(duration) FILTER (WHERE fraction >= 0.95) AS p95
+    FROM ranked
+  `).bind(...bindings).first();
 
-  return (rows.results || [])
-    .map((row) => Number(row.duration))
-    .filter((value) => Number.isFinite(value) && value >= 0);
+  return {
+    average: Math.round(Number(row.average) || 0),
+    percentiles: { p50: row.p50 ?? 0, p75: row.p75 ?? 0, p95: row.p95 ?? 0 },
+  };
 }
 
 async function getDistribution(db, scope, columnName, values, { extraConditions = [] } = {}) {
@@ -258,6 +246,9 @@ function getCacheEntry(key) {
 }
 
 function setCacheEntry(key, value) {
+  if (METRICS_CACHE.size >= MAX_CACHE_ENTRIES) {
+    METRICS_CACHE.delete(METRICS_CACHE.keys().next().value);
+  }
   METRICS_CACHE.set(key, {
     expiresAt: Date.now() + METRICS_CACHE_TTL_MS,
     value,
@@ -274,7 +265,7 @@ async function buildMetrics(db, query) {
   const activityCreatedWhere = buildScopedWhere(activityScope, 'created_at');
   const activityResolvedWhere = buildScopedWhere(activityScope, 'resolved_at', { requireNotNull: true });
 
-  const [overviewRow, createdActivityRow, resolvedActivityRow, byStatus, byCategory, byPriority, byDistressType, bySceneTag, sceneHotspots, firstResponseSamples, resolutionSamples, daily, weekly, monthly] = await Promise.all([
+  const [overviewRow, createdActivityRow, resolvedActivityRow, byStatus, byCategory, byPriority, byDistressType, sceneHotspots, firstResponse, resolution, daily, weekly, monthly] = await Promise.all([
     db.prepare(`
       SELECT
         COUNT(*) AS total_issues,
@@ -297,16 +288,18 @@ async function buildMetrics(db, query) {
     getDistribution(db, overallScope, 'distress_type', DISTRESS_TYPE_VALUES, {
       extraConditions: ["category = 'counseling'", 'distress_type IS NOT NULL'],
     }),
-    getDistribution(db, overallScope, 'scene_tag', SCENE_TAG_VALUES, {
-      extraConditions: ["category = 'counseling'", 'scene_tag IS NOT NULL'],
-    }),
     getSceneHotspots(db, overallScope),
-    getDurationSamples(db, overallScope, 'first_response_at'),
-    getDurationSamples(db, overallScope, 'resolved_at'),
+    getDurationStats(db, overallScope, 'first_response_at'),
+    getDurationStats(db, overallScope, 'resolved_at'),
     getTrendSeries(db, 'day', getTrendRange('day', query)),
     getTrendSeries(db, 'week', getTrendRange('week', query)),
     getTrendSeries(db, 'month', getTrendRange('month', query)),
   ]);
+
+  const bySceneTag = Object.fromEntries(SCENE_TAG_VALUES.map((scene) => [scene, 0]));
+  for (const { scene, total } of sceneHotspots) {
+    if (Object.hasOwn(bySceneTag, scene)) bySceneTag[scene] = total;
+  }
 
   const totalIssues = Number(overviewRow?.total_issues) || 0;
   const resolvedIssues = Number(overviewRow?.resolved_issues) || 0;
@@ -318,8 +311,8 @@ async function buildMetrics(db, query) {
       createdThisPeriod: Number(createdActivityRow?.total) || 0,
       resolvedThisPeriod: Number(resolvedActivityRow?.total) || 0,
       resolvedThisWeek: Number(resolvedActivityRow?.total) || 0,
-      avgFirstResponseTime: getAverage(firstResponseSamples),
-      avgResolutionTime: getAverage(resolutionSamples),
+      avgFirstResponseTime: firstResponse.average,
+      avgResolutionTime: resolution.average,
       resolutionRate: totalIssues > 0 ? Math.round((resolvedIssues / totalIssues) * 10000) / 100 : 0,
     },
     byStatus,
@@ -334,8 +327,8 @@ async function buildMetrics(db, query) {
       monthly,
     },
     performance: {
-      firstResponseTime: calculatePercentiles(firstResponseSamples),
-      resolutionTime: calculatePercentiles(resolutionSamples),
+      firstResponseTime: firstResponse.percentiles,
+      resolutionTime: resolution.percentiles,
     },
     range: {
       startDate: overallScope.startDate ?? null,

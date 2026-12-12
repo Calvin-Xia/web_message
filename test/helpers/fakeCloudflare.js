@@ -824,7 +824,7 @@ class FakeD1Database {
       };
     }
 
-    if (sql.startsWith('SELECT * FROM issues') && sql.includes('ORDER BY created_at ASC, id ASC')) {
+    if (sql.startsWith('SELECT status, assigned_to, created_at, first_response_at, resolved_at FROM issues') && sql.includes('ORDER BY created_at ASC, id ASC')) {
       return {
         results: this.filterAdminIssues(sql, bindings).sort((left, right) => left.created_at.localeCompare(right.created_at) || left.id - right.id).map((issue) => clone(issue)),
       };

@@ -79,33 +79,12 @@ function createSuccessfulMetricsDbMock(overrides = {}) {
     {
       all: {
         results: [
-          { label: 'dormitory', total: 2 },
-        ],
-      },
-    },
-    {
-      all: {
-        results: [
           { scene: 'dormitory', total: 2, pending: 1 },
         ],
       },
     },
-    {
-      all: {
-        results: [
-          { duration: 60 },
-          { duration: 120 },
-        ],
-      },
-    },
-    {
-      all: {
-        results: [
-          { duration: 3600 },
-          { duration: 7200 },
-        ],
-      },
-    },
+    { first: { average: 90, p50: 60, p75: 120, p95: 120 } },
+    { first: { average: 5400, p50: 3600, p75: 7200, p95: 7200 } },
     {
       all: {
         results: [

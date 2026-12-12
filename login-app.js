@@ -1,15 +1,11 @@
+import { escapeHtml } from './frontend-ux.js';
+
 const API_BASE = '/v1/api';
 const REQUEST_TIMEOUT = 15000;
 const ADMIN_TOKEN_KEY = 'admin_token';
 const ADMIN_USER_KEY = 'admin_user';
 const ADMIN_EXPIRES_AT_KEY = 'admin_expires_at';
 const SHARED_SECRET_KEY = 'issue-admin-secret';
-
-function escapeHtml(value) {
-  const div = document.createElement('div');
-  div.textContent = value ?? '';
-  return div.innerHTML;
-}
 
 function renderFeedbackBox(message, type = 'info') {
   const tone = {

@@ -2,7 +2,7 @@ name = "web-message-board"
 compatibility_date = "2024-01-01"
 
 # Pages configuration
-pages_build_output_dir = "./"
+pages_build_output_dir = "./dist"
 
 # Environment Variables Configuration
 # For local development: Create .dev.vars file with ADMIN_SECRET_KEY=your-key

@@ -8,38 +8,7 @@ The canonical public path is `/v1/api/*`. Route behavior remains implemented her
 `functions/api/`; `functions/v1/api/[[path]].js` dispatches versioned requests to these handlers.
 Legacy non-OPTIONS `/api/*` requests receive a 308 redirect from `_middleware.js`.
 
-```
-functions/api/
-├── _middleware.js          # Global: HTTPS, security headers, observability
-├── health.js               # GET /api/health
-├── issues.js               # GET/POST /api/issues
-├── issues/
-│   └── [trackingCode].js   # GET /api/issues/:trackingCode
-├── insights.js             # GET /api/insights
-├── knowledge.js            # GET /api/knowledge
-└── admin/
-    ├── issues.js           # GET /api/admin/issues
-    ├── issues/
-    │   ├── [id].js         # GET/PATCH /api/admin/issues/:id
-    │   │   ├── notes.js    # POST /api/admin/issues/:id/notes
-    │   │   └── replies.js  # POST /api/admin/issues/:id/replies
-    │   └── batch.js        # POST /api/admin/issues/batch
-    ├── sla/
-    │   ├── rules.js        # GET/POST /api/admin/sla/rules
-    │   ├── rules/
-    │   │   └── [id].js     # PATCH /api/admin/sla/rules/:id
-    │   └── violations.js   # GET /api/admin/sla/violations
-    ├── assign-rules.js     # GET/POST /api/admin/assign-rules
-    ├── assign-rules/
-    │   └── [id].js         # PATCH/DELETE /api/admin/assign-rules/:id
-    ├── assign-stats.js     # GET /api/admin/assign-stats
-    ├── knowledge.js        # GET/POST /api/admin/knowledge
-    ├── knowledge/
-    │   └── [id].js         # PATCH/DELETE /api/admin/knowledge/:id
-    ├── actions.js          # GET /api/admin/actions
-    ├── export.js           # GET /api/admin/export
-    └── metrics.js          # GET /api/admin/metrics
-```
+Use `docs/openapi.yaml` for the operation list. The effective path is the server prefix plus the documented path.
 
 ## Route Handler Pattern
 
@@ -69,7 +38,7 @@ export async function onRequest(context) {
 
 ## Middleware Chain
 
-`_middleware.js` runs before every `/api/*` request:
+`_middleware.js` is also shared by `/v1/api/*`:
 1. HTTPS 308 redirect (production only)
 2. Security headers (`X-Content-Type-Options`, `X-Frame-Options`, etc.)
 3. Observability recording (async, non-blocking)
@@ -80,23 +49,10 @@ export async function onRequest(context) {
 - Origin policy via `getAdminCorsPolicy` from `corsConfig.js`
 - Bearer token via `authorizeAdminRequest` from `auth.js`
 - Role guard via `requireAdminRole` from `auth.js` (restricts to `admin` role)
-- `Cache-Control: no-store` on all responses
-- Optimistic concurrency: PATCH/DELETE and batch update require `updatedAt`, return 409 on conflict
+- Use `no-store` on authenticated responses except the private metrics cache.
+- Preserve route-specific version guards. Single-item conflicts return 409. Batch updates return failed IDs in request order.
 - Audit logging to `admin_actions` table
 
-## Imports Convention
+## Imports
 
-Group by responsibility:
-```js
-// 1. Auth/security
-import { authorizeAdminRequest } from '../../shared/auth.js';
-// 2. Request/response
-import { parseJsonBody } from '../../shared/request.js';
-import { successResponse, errorResponse } from '../../shared/response.js';
-// 3. Data helpers
-import { mapIssueRow } from '../../shared/issueData.js';
-// 4. Validation
-import { issueSchema } from '../../shared/validation.js';
-// 5. Rate limiting
-import { checkAdminRateLimit } from '../../shared/rateLimit.js';
-```
+Use the correct relative path to `src/shared/` (e.g. `../../../src/shared/auth.js` in `admin/issues.js`). Group imports as described in the root guide.

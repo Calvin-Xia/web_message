@@ -230,3 +230,18 @@ CREATE TABLE IF NOT EXISTS request_observations (
 CREATE INDEX IF NOT EXISTS idx_request_observations_bucket ON request_observations(bucket_timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_request_observations_observed_at ON request_observations(observed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_request_observations_status_observed_at ON request_observations(status, observed_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_issues_status_created_at
+ON issues(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_issues_category_priority
+ON issues(category, priority);
+CREATE INDEX IF NOT EXISTS idx_issue_updates_issue_reply
+ON issue_updates(issue_id, update_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_issues_public_updated ON issues(is_public, updated_at DESC, id DESC)
+  WHERE is_public = 1;
+CREATE INDEX IF NOT EXISTS idx_issues_public_created ON issues(is_public, created_at DESC, id DESC)
+  WHERE is_public = 1;
+CREATE INDEX IF NOT EXISTS idx_issues_public_counseling_day ON issues(is_public, category, date(created_at), scene_tag, distress_type, status)
+  WHERE is_public = 1 AND category = 'counseling';
+CREATE INDEX IF NOT EXISTS idx_issue_updates_replies ON issue_updates(issue_id, created_at, id)
+  WHERE update_type = 'public_reply';

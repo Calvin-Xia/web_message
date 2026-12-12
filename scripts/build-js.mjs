@@ -17,6 +17,7 @@ await build({
   absWorkingDir: projectRoot,
   entryPoints: {
     'public-app': 'public-app.js',
+    'tracking-app': 'tracking-app.js',
     'admin-app': 'admin-app.js',
     'health-app': 'health-app.js',
     'login-app': 'login-app.js',

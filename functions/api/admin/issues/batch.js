@@ -1,7 +1,6 @@
 import { canTransitionStatus } from '../../../../src/shared/constants.js';
 import { authorizeAdminRequest, createForbiddenOriginResponse } from '../../../../src/shared/auth.js';
 import { getAdminCorsPolicy } from '../../../../src/shared/corsConfig.js';
-import { getIssueById } from '../../../../src/shared/issueData.js';
 import { parseJsonBody } from '../../../../src/shared/request.js';
 import { checkRateLimit, getClientIP } from '../../../../src/shared/rateLimit.js';
 import { createOptionsResponse, errorResponse, methodNotAllowedResponse, successResponse } from '../../../../src/shared/response.js';
@@ -9,90 +8,91 @@ import { batchUpdateSchema, formatZodError } from '../../../../src/shared/valida
 
 const ALLOWED_METHODS = 'POST, OPTIONS';
 
-function buildIssueUpdate({ db, issue, updates, now, updatedAt }) {
-  const assignments = [];
-  const bindings = [];
+function describeChanges(issue, updates, now) {
   const changes = {};
-
-  const assignColumn = (columnName, value) => {
-    assignments.push(`${columnName} = ?`);
-    bindings.push(value);
-  };
-
-  const trackChange = (apiField, columnName, currentValue, nextValue, dbValue = nextValue) => {
-    if (nextValue === undefined || currentValue === nextValue) {
-      return;
+  const track = (key, oldValue, newValue) => {
+    if (newValue !== undefined && newValue !== oldValue) {
+      changes[key] = { oldValue, newValue };
     }
-
-    assignColumn(columnName, dbValue);
-    changes[apiField] = {
-      oldValue: currentValue,
-      newValue: nextValue,
-    };
   };
 
-  trackChange('status', 'status', issue.status, updates.status);
-  trackChange('priority', 'priority', issue.priority, updates.priority);
-  trackChange('assignedTo', 'assigned_to', issue.assigned_to ?? null, updates.assignedTo);
-
+  track('status', issue.status, updates.status);
+  track('priority', issue.priority, updates.priority);
+  track('assignedTo', issue.assigned_to, updates.assignedTo);
   if (updates.assignedTo !== undefined) {
-    const nextAssignedAt = updates.assignedTo ? now : null;
-    trackChange('assignedAt', 'assigned_at', issue.assigned_at ?? null, nextAssignedAt);
+    track('assignedAt', issue.assigned_at, updates.assignedTo ? now : null);
   }
-
-  if (updates.status === 'resolved' && issue.status !== 'resolved') {
-    assignColumn('resolved_at', now);
-  } else if (updates.status && issue.status === 'resolved' && updates.status === 'in_progress') {
-    assignColumn('resolved_at', null);
-  }
-
-  if (!issue.first_response_at) {
-    assignColumn('first_response_at', now);
-  }
-
-  assignColumn('updated_at', now);
-
-  return {
-    changes,
-    statement: db.prepare(`UPDATE issues SET ${assignments.join(', ')} WHERE id = ? AND updated_at = ?`)
-      .bind(...bindings, issue.id, updatedAt),
-  };
+  return { trackingCode: issue.tracking_code, changes };
 }
 
-function createStatusUpdateStatement(db, { issue, nextStatus, actor, now, updatedAt }) {
-  return db.prepare(`
-    INSERT INTO issue_updates (
-      issue_id, update_type, old_value, new_value, content, is_public, created_by, created_at
-    )
-    SELECT id, ?, ?, ?, ?, ?, ?, ?
-    FROM issues
-    WHERE id = ? AND updated_at = ?
-  `)
-    .bind(issue.id, 'status_change', issue.status, nextStatus, null, 1, actor, now, issue.id, updatedAt);
-}
+async function updateIssues(db, { issueIds, updates, updatedAt }, actor, ipAddress) {
+  const rows = await db.prepare(`
+    SELECT id, tracking_code, status, priority, assigned_to, assigned_at, updated_at
+    FROM issues WHERE id IN (SELECT value FROM json_each(?))
+  `).bind(JSON.stringify(issueIds)).all();
+  const byId = new Map(rows.results.map((row) => [row.id, row]));
+  const now = new Date().toISOString();
+  const candidates = [];
+  for (const id of issueIds) {
+    const row = byId.get(id);
+    const expected = typeof updatedAt === 'string' ? updatedAt : updatedAt[id];
+    if (!row || row.updated_at !== expected) continue;
+    if (updates.status && !canTransitionStatus(row.status, updates.status)) continue;
+    candidates.push({ id, expected, details: describeChanges(row, updates, now) });
+  }
 
-function createConditionalBatchAuditStatement(db, { issue, changes, actor, now, ipAddress, updatedAt }) {
-  return db.prepare(`
+  if (!candidates.length) return { updatedCount: 0, failedIds: issueIds };
+
+  // All statements see the same pre-update versions inside one D1 transaction.
+  // Write the timeline and audit first so a concurrent edit leaves neither behind.
+  const entries = JSON.stringify(candidates);
+  const matchingRows = `
+    FROM json_each(?) AS entry
+    JOIN issues AS i ON i.id = json_extract(entry.value, '$.id')
+      AND i.updated_at = json_extract(entry.value, '$.expected')
+  `;
+  const statements = [];
+  if (updates.status) {
+    statements.push(db.prepare(`
+      INSERT INTO issue_updates (
+        issue_id, update_type, old_value, new_value, content, is_public, created_by, created_at
+      )
+      SELECT i.id, 'status_change', i.status, ?, NULL, 1, ?, ?
+      ${matchingRows}
+      WHERE i.status <> ?
+    `).bind(updates.status, actor, now, entries, updates.status));
+  }
+
+  statements.push(db.prepare(`
     INSERT INTO admin_actions (
       action_type, target_type, target_id, details, performed_by, performed_at, ip_address
     )
-    SELECT ?, ?, id, ?, ?, ?, ?
-    FROM issues
-    WHERE id = ? AND updated_at = ?
-  `)
-    .bind(
-      'batch_update',
-      'issue',
-      JSON.stringify({
-        trackingCode: issue.tracking_code,
-        changes,
-      }),
-      actor,
-      now,
-      ipAddress,
-      issue.id,
-      updatedAt,
-    );
+    SELECT 'batch_update', 'issue', i.id, json_extract(entry.value, '$.details'), ?, ?, ?
+    ${matchingRows}
+  `).bind(actor, now, ipAddress, entries));
+
+  const { status = null, priority = null, assignedTo } = updates;
+  const assign = assignedTo !== undefined ? 1 : 0;
+  statements.push(db.prepare(`
+    UPDATE issues SET
+      status = COALESCE(?, status),
+      priority = COALESCE(?, priority),
+      assigned_to = CASE WHEN ? THEN ? ELSE assigned_to END,
+      assigned_at = CASE WHEN ? THEN ? ELSE assigned_at END,
+      resolved_at = CASE
+        WHEN ? = 'resolved' AND status <> 'resolved' THEN ?
+        WHEN ? = 'in_progress' AND status = 'resolved' THEN NULL
+        ELSE resolved_at END,
+      first_response_at = COALESCE(first_response_at, ?),
+      updated_at = ?
+    WHERE id IN (SELECT i.id ${matchingRows})
+    RETURNING id
+  `).bind(status, priority, assign, assignedTo ?? null, assign, assignedTo ? now : null,
+    status, now, status, now, now, entries));
+
+  const results = await db.batch(statements);
+  const changed = new Set(results.at(-1).results.map((row) => row.id));
+  return { updatedCount: changed.size, failedIds: issueIds.filter((id) => !changed.has(id)) };
 }
 
 export async function onRequest(context) {
@@ -133,58 +133,8 @@ export async function onRequest(context) {
       return errorResponse(formatZodError(validationResult.error), { status: 400, headers: authResult.corsHeaders });
     }
 
-    const { issueIds, updates, updatedAt } = validationResult.data;
-    const failedIds = [];
-    let updatedCount = 0;
-    const now = new Date().toISOString();
-    const ipAddress = getClientIP(request);
-
-    for (const issueId of issueIds) {
-      const issue = await getIssueById(env.DB, issueId);
-      if (!issue) {
-        failedIds.push(issueId);
-        continue;
-      }
-
-      if (updates.status && !canTransitionStatus(issue.status, updates.status)) {
-        failedIds.push(issueId);
-        continue;
-      }
-
-      const { statement, changes } = buildIssueUpdate({ db: env.DB, issue, updates, now, updatedAt });
-      const statements = [statement];
-
-      if (updates.status && updates.status !== issue.status) {
-        statements.push(createStatusUpdateStatement(env.DB, {
-          issue,
-          nextStatus: updates.status,
-          actor: authResult.actor,
-          now,
-          updatedAt,
-        }));
-      }
-
-      statements.push(createConditionalBatchAuditStatement(env.DB, {
-        issue,
-        changes,
-        actor: authResult.actor,
-        now,
-        ipAddress,
-        updatedAt,
-      }));
-
-      const [updateResult] = await env.DB.batch(statements);
-      if (Number(updateResult?.meta?.changes) === 1) {
-        updatedCount += 1;
-      } else {
-        failedIds.push(issueId);
-      }
-    }
-
-    return successResponse({
-      updatedCount,
-      failedIds,
-    }, { headers: authResult.corsHeaders });
+    const result = await updateIssues(env.DB, validationResult.data, authResult.actor, getClientIP(request));
+    return successResponse(result, { headers: authResult.corsHeaders });
   } catch (error) {
     console.error('Admin batch issues route failed:', error);
     const message = env.ENVIRONMENT === 'production' ? '服务器内部错误' : `数据库错误: ${error.message}`;

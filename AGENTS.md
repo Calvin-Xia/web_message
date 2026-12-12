@@ -1,5 +1,5 @@
 # AGENTS.md
-Repository-specific guide for coding agents working in `web_message/`. It supersedes the older summary in `AGENT.md` with commands and conventions taken from the current code.
+Repository-specific guide for coding agents working in `web_message/`.
 ## Scope
 - Respect local changes and work with the existing stack.
 - Update live Cloudflare Pages code paths, not archived Worker prototypes.
@@ -11,11 +11,11 @@ Repository-specific guide for coding agents working in `web_message/`. It supers
 - Data: Cloudflare D1, with rate-limit and observability helpers in `src/shared/`.
 - Validation: Zod.
 - Tests: Vitest.
-- CI: GitHub Actions on Node.js 20.
+- CI: GitHub Actions on Node.js 22.x. Use Node 22.13+ or 24.x locally for the SQLite tests and benchmark.
 ## Source Of Truth
 - Live API behavior: `functions/api/`.
 - Shared backend helpers: `src/shared/`.
-- Live browser scripts: `public-app.js`, `admin-app.js`, `health-app.js`.
+- Live browser entrypoints: root `*-app.js`, `side-nav.js`, and `ux-runtime.js`. Shared browser behavior lives in `frontend-ux.js`.
 - `src/index.js` is a historical Worker prototype, not the supported deployment target.
 - `src/legacy/pages-worker.js` is archived reference code only.
 ## Repo Layout
@@ -29,6 +29,7 @@ src/shared/                 Shared backend helpers
 src/input.css               Tailwind source
 storage/                    Static assets, including generated campus map JSON
 styles.css                  Generated stylesheet
+dist/                       Generated Pages static output, never hand-edit
 test/                       Vitest suite
 test/helpers/               Fake Cloudflare/D1 helpers
 docs/API.md                 API notes
@@ -48,18 +49,20 @@ npm run build:css
 npm run build:js
 npm run build:swagger
 npm run validate:openapi
+npm run benchmark:reads
 npm run build:map -- C:/path/to/export.geojson
 npm run dev:css
 npm run dev
 npm run deploy
 ```
-- `npm run build` builds `styles.css`, bundles/minifies browser JavaScript, copies local Swagger UI assets, and validates `docs/openapi.yaml`.
+- `npm run build` builds `styles.css`, bundles/minifies browser JavaScript, copies local Swagger UI assets, validates `docs/openapi.yaml`, and stages public files in `dist/` via `scripts/build-site.mjs`. Keep `functions/` at the project root.
 - `npm run build:css` builds `styles.css` once.
 - `npm run build:js` bundles the live root browser scripts into `assets/` as minified ESM entrypoints with hashed shared chunks.
 - `npm run build:swagger` copies the required assets from `swagger-ui-dist` into `docs/swagger/`.
 - `npm run validate:openapi` validates the OpenAPI document with `@apidevtools/swagger-parser`.
 - `npm run build:map -- <geojson>` builds `storage/campus-care-map.json` from a campus GeoJSON export.
-- `npm run dev:css` watches Tailwind changes.
+- `npm run dev:css` watches Tailwind changes and writes `dist/styles.css`.
+- Both dev commands rebuild before serving `dist/`. Run `npm run build` again after source edits.
 - `npm run pages:dev` and `npm run pages:deploy` are aliases for the same Wrangler commands.
 - `npm run deploy` and `npm run pages:deploy` run the full `npm run build` first through npm pre-scripts.
 ## Database Commands
@@ -73,7 +76,7 @@ npm run d1:migrate:preview
 npm run d1:query -- "SELECT 1"
 npm run d1:query:local -- "SELECT 1"
 ```
-- `schema.sql` is the bootstrap schema.
+- `schema.sql` is the bootstrap schema. Never replay migration 0001 over populated databases. It drops tables.
 - Prefer migrations for incremental schema changes.
 - Use local D1 commands first unless the task explicitly targets preview or production.
 ## Test Commands
@@ -92,7 +95,8 @@ npx vitest run test/validation.test.js -t "accepts counseling category"
 - Vitest includes `test/**/*.test.js`.
 - Coverage output goes to `output/coverage/`.
 - Coverage is configured for `functions/api/**/*.js` and `src/shared/**/*.js`.
-- CI runs `npm ci`, `npm run build`, `npm test`, and `npm run test:coverage`.
+- `npm run benchmark:reads` compares local SQLite queries with and without migration 0012 on synthetic data.
+- CI runs `npm ci`, `npm run build`, `npm run lint`, `npm test`, and `npm run test:coverage`.
 - In restricted sandboxes, Vitest/Vite may need permission to spawn `esbuild`; do not change repo config just to bypass sandbox policy.
 ## Linting And Formatting
 - Run `npm run lint` to execute the repo ESLint checks.
@@ -142,7 +146,7 @@ npx vitest run test/validation.test.js -t "accepts counseling category"
 - Parse JSON with `parseJsonBody()` instead of ad hoc `request.json()` calls.
 - Build filters and sort fragments through shared query helpers; never pass raw user input into SQL.
 - Prefer batched D1 statements when multiple writes must succeed together.
-- Keep optimistic concurrency checks such as `updatedAt` guards and `409` responses.
+- Keep optimistic concurrency checks. Single-item conflicts use 409. Batch updates accept a timestamp or an ID-to-timestamp map and report skipped IDs in `failedIds`.
 ## Error Handling
 - Wrap route bodies in `try/catch`.
 - Log failures with route-specific `console.error` messages and useful context.

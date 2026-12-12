@@ -68,8 +68,8 @@ export function mapAdminIssue(row) {
     slaResponseDeadline: row.sla_response_deadline,
     slaResolutionDeadline: row.sla_resolution_deadline,
     slaStatus: getSLAStatus(row),
-    hasNotes: toBoolean(row.has_notes),
-    hasReplies: toBoolean(row.has_replies),
+    hasNotes: toBoolean(row.has_notes ?? (Number(row.note_count) > 0)),
+    hasReplies: toBoolean(row.has_replies ?? (Number(row.reply_count) > 0)),
     noteCount: Number(row.note_count) || 0,
     replyCount: Number(row.reply_count) || 0,
   };

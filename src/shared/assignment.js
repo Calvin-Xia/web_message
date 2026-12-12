@@ -134,8 +134,8 @@ export async function matchAssignRule(issue, rules) {
   const enabledRules = (rules || [])
     .filter((rule) => rule.isEnabled !== false)
     .sort((left, right) => (right.priority - left.priority) || (left.id - right.id));
-  const tokens = new Set(await segmentChineseText(`${issue.content || ''} ${issue.publicSummary || ''}`));
-
+  // Skip segmentation when no applicable rule needs keywords.
+  let tokens;
   for (const rule of enabledRules) {
     if (rule.category && rule.category !== issue.category) {
       continue;
@@ -145,6 +145,7 @@ export async function matchAssignRule(issue, rules) {
       return rule;
     }
 
+    tokens ??= new Set(await segmentChineseText(`${issue.content || ''} ${issue.publicSummary || ''}`));
     if (rule.keywords.some((keyword) => tokens.has(keyword))) {
       return rule;
     }

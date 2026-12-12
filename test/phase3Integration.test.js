@@ -1,15 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import SwaggerParser from '@apidevtools/swagger-parser';
 import { describe, expect, it } from 'vitest';
 import { onRequest as apiMiddleware } from '../functions/api/_middleware.js';
-
-async function loadVersionedRouter() {
-  try {
-    return await import('../functions/v1/api/[[path]].js');
-  } catch {
-    return null;
-  }
-}
+import * as router from '../functions/v1/api/[[path]].js';
 
 describe('phase 3 API versioning', () => {
   it('redirects unversioned API requests to the v1 path while preserving the query string', async () => {
@@ -52,14 +46,7 @@ describe('phase 3 API versioning', () => {
     expect(response.headers.get('Location')).toBeNull();
   });
 
-  it('matches collection and dynamic v1 routes to existing handlers', async () => {
-    const router = await loadVersionedRouter();
-
-    expect(router).not.toBeNull();
-    if (!router) {
-      return;
-    }
-
+  it('matches collection and dynamic v1 routes to existing handlers', () => {
     expect(router.matchVersionedApiPath(['issues'])).toMatchObject({
       routeKey: 'issues',
       params: {},
@@ -79,13 +66,6 @@ describe('phase 3 API versioning', () => {
   });
 
   it('returns the standard JSON envelope for unknown v1 routes', async () => {
-    const router = await loadVersionedRouter();
-
-    expect(router).not.toBeNull();
-    if (!router) {
-      return;
-    }
-
     const response = await router.onRequest({
       request: new Request('http://localhost/v1/api/not-found'),
       env: {},
@@ -106,30 +86,24 @@ describe('phase 3 API versioning', () => {
     const publicScript = readFileSync(new URL('../public-app.js', import.meta.url), 'utf8');
     const adminScript = readFileSync(new URL('../admin-app.js', import.meta.url), 'utf8');
     const loginScript = readFileSync(new URL('../login-app.js', import.meta.url), 'utf8');
-    const trackingPage = readFileSync(new URL('../tracking.html', import.meta.url), 'utf8');
+    const trackingPage = readFileSync(new URL('../tracking-app.js', import.meta.url), 'utf8');
     const healthScript = readFileSync(new URL('../health-app.js', import.meta.url), 'utf8');
 
     expect(publicScript).toContain("const API_BASE = '/v1/api';");
     expect(adminScript).toContain("const API_BASE = '/v1/api';");
     expect(loginScript).toContain("const API_BASE = '/v1/api';");
     expect(trackingPage).toContain("const API_BASE = '/v1/api';");
-    expect(healthScript).toContain("fetchWithTimeout('/v1/api/health')");
+    expect(healthScript).toContain("retryFetchWithTimeout('/v1/api/health', { cache: 'no-store' })");
   });
 });
 
 describe('phase 3 OpenAPI documentation', () => {
+  const openApiPath = fileURLToPath(new URL('../docs/openapi.yaml', import.meta.url));
+  const validated = SwaggerParser.validate(openApiPath);
+
   it('provides a valid OpenAPI 3.0.3 document for every live endpoint', async () => {
-    const openApiUrl = new URL('../docs/openapi.yaml', import.meta.url);
-    const openApiPath = fileURLToPath(openApiUrl);
-    const parserModule = await import('@apidevtools/swagger-parser').catch(() => null);
-
     expect(existsSync(openApiPath)).toBe(true);
-    expect(parserModule).not.toBeNull();
-    if (!existsSync(openApiPath) || !parserModule) {
-      return;
-    }
-
-    const document = await parserModule.default.validate(openApiPath);
+    const document = await validated;
     const expectedOperations = {
       '/api/health': ['get'],
       '/api/issues': ['get', 'post'],
@@ -200,15 +174,7 @@ describe('phase 3 OpenAPI documentation', () => {
   });
 
   it('includes request examples for every operation with a request body', async () => {
-    const openApiPath = fileURLToPath(new URL('../docs/openapi.yaml', import.meta.url));
-    const parserModule = await import('@apidevtools/swagger-parser').catch(() => null);
-
-    expect(parserModule).not.toBeNull();
-    if (!parserModule || !existsSync(openApiPath)) {
-      return;
-    }
-
-    const document = await parserModule.default.validate(openApiPath);
+    const document = await validated;
     const requestBodyOperations = [
       ['/api/issues', 'post'],
       ['/api/admin/auth/login', 'post'],

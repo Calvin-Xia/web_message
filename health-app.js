@@ -1,6 +1,11 @@
-import { retryFetch } from './frontend-ux.js';
+import {
+  escapeHtml,
+  formatDate,
+  renderFeedbackBox,
+  retryFetchWithTimeout,
+  setButtonBusy,
+} from './frontend-ux.js';
 
-const REQUEST_TIMEOUT = 12000;
 const AUTO_REFRESH_MS = 30000;
 const HEALTH_FAILURE_MESSAGE = '健康检查暂时不可用，请稍后重试。';
 const HEALTH_TIMEOUT_MESSAGE = '健康检查请求超时，请稍后重试。';
@@ -30,28 +35,6 @@ const dom = {
 
 let autoRefreshTimer = null;
 
-function escapeHtml(value) {
-  const div = document.createElement('div');
-  div.textContent = value ?? '';
-  return div.innerHTML;
-}
-
-function formatDate(value) {
-  if (!value) {
-    return '-';
-  }
-
-  return new Date(value).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-}
-
 function formatPercent(value) {
   return `${(Number(value || 0) * 100).toFixed(2)}%`;
 }
@@ -70,66 +53,8 @@ function formatTrendLabel(value) {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-function renderFeedbackBox(message, type = 'info') {
-  const tone = {
-    success: 'feedback-box--success',
-    error: 'feedback-box--error',
-    info: 'feedback-box--info',
-    loading: 'feedback-box--loading',
-  };
-  const role = type === 'error' ? 'alert' : 'status';
-  const content = type === 'loading'
-    ? `<span class="loading-dots">${escapeHtml(message)}</span>`
-    : escapeHtml(message);
-  return `<div class="feedback-box ${tone[type] || tone.info}" role="${role}">${content}</div>`;
-}
-
-function setButtonBusy(button, busy, loadingText, idleText = button.dataset.originalText || button.textContent.trim()) {
-  if (!(button instanceof HTMLElement)) {
-    return;
-  }
-
-  if (busy) {
-    const width = Math.ceil(button.getBoundingClientRect().width);
-    if (width > 0) {
-      button.style.width = `${width}px`;
-    }
-    button.dataset.originalText = idleText;
-    button.disabled = true;
-    button.classList.add('button-busy');
-    button.setAttribute('aria-busy', 'true');
-    button.textContent = loadingText;
-    return;
-  }
-
-  button.disabled = false;
-  button.classList.remove('button-busy');
-  button.removeAttribute('aria-busy');
-  button.style.width = '';
-  button.textContent = idleText;
-}
-
 function setNotification(message = '', type = 'info') {
   dom.healthNotification.innerHTML = message ? renderFeedbackBox(message, type) : '';
-}
-
-async function fetchWithTimeout(url, options = {}, timeout = REQUEST_TIMEOUT) {
-  const request = async () => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), timeout);
-
-    try {
-      return await fetch(url, {
-        cache: 'no-store',
-        ...options,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  const method = String(options.method || 'GET').toUpperCase();
-  return method === 'GET' ? retryFetch(request) : request();
 }
 
 function setLoadingState() {
@@ -366,7 +291,7 @@ async function loadHealth() {
   setNotification('正在获取最新健康检查结果...', 'info');
 
   try {
-    const response = await fetchWithTimeout('/v1/api/health');
+    const response = await retryFetchWithTimeout('/v1/api/health', { cache: 'no-store' });
     const payload = await response.json();
 
     if (!response.ok || !payload?.success) {

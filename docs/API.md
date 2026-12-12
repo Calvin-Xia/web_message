@@ -11,7 +11,7 @@ OpenAPI 3.0.3 规范见 [`docs/openapi.yaml`](./openapi.yaml)，交互式文档�
 主流浏览器和 HTTP 客户端（curl、fetch、axios）均正确实现此行为。
 旧客户端如遇请求体丢失问题，应直接使用 `/v1/api/...` 路径。
 
-所有 API 响应采用统一 JSON 包装：
+一般 API 响应采用统一 JSON 包装。导出成功直接返回 CSV 或 JSON 文件，限流时返回含 `error`、`retryAfter` 的 429 响应。
 
 ```json
 {
@@ -33,7 +33,7 @@ OpenAPI 3.0.3 规范见 [`docs/openapi.yaml`](./openapi.yaml)，交互式文档�
 
 > **路径约定**：为简洁起见，本文档接口标题使用 `/api/...` 格式。
 > 实际访问路径为 `/v1/api/...`（即 servers 前缀 `/v1` + 路径 `/api/...`）。
-> 旧 `/api/*` 请求会通过 308 重定向到对应 v1 路径。
+> 下文路径均相对于 `/v1`。
 
 ### `GET /api/health`
 
@@ -395,7 +395,7 @@ OpenAPI 3.0.3 规范见 [`docs/openapi.yaml`](./openapi.yaml)，交互式文档�
 ### `POST /api/admin/issues/batch`
 
 批量更新问题。`handler` 与 `admin` 可访问，一次最多 100 条。
-请求体必须包含 `updatedAt`，用于乐观并发校验；如果问题在列表加载后被其他管理员更新，该问题会出现在 `failedIds` 中。
+`updatedAt` 必填。推荐按问题 ID 提交列表中的原始时间戳，键必须与去重后的 `issueIds` 一一对应。旧客户端仍可传单个时间戳，所有记录共用该版本。版本冲突、记录不存在或不允许的状态流转按请求顺序列入 `failedIds`，其余记录正常处理。状态时间线、审计和问题写入在同一事务内执行，数据库异常时整批回滚。
 
 ```json
 {
@@ -405,7 +405,11 @@ OpenAPI 3.0.3 规范见 [`docs/openapi.yaml`](./openapi.yaml)，交互式文档�
     "priority": "high",
     "assignedTo": "handler1"
   },
-  "updatedAt": "2026-06-12T08:00:00.000Z"
+  "updatedAt": {
+    "1": "2026-06-12T08:00:00.000Z",
+    "2": "2026-06-12T08:05:00.000Z",
+    "3": "2026-06-12T08:10:00.000Z"
+  }
 }
 ```
 

@@ -2,7 +2,7 @@
 
 ## 1. 前置要求
 
-- Node.js 20+
+- Node.js 22.13+（22.x）或 24.x，测试与基准使用 `node:sqlite`
 - npm 10+
 - Cloudflare 账号
 - 已安装并登录 Wrangler
@@ -29,11 +29,7 @@ npx wrangler d1 create issue-board-db-preview
 npx wrangler kv namespace create RATE_LIMIT_KV
 ```
 
-同一个 KV 同时用于：
-
-- 应用限流计数
-- 健康检查观测快照
-- JWT 登出黑名单
+JWT 登出黑名单使用 KV。限流优先使用 D1，KV 作为回退。健康检查从 D1 的 `request_observations` 汇总趋势和近期错误，并单独探测 KV 连通性。
 
 ## 3. 环境变量
 
@@ -70,10 +66,14 @@ PUBLIC_BASE_URL="http://localhost:8788"
 
 ## 4. 本地开发与迁移
 
+以下迁移命令适用于空库或拥有完整迁移记录的库。`0001` 会删除并重建业务表，已有数据时先备份并核对迁移历史。通过 `schema.sql` 初始化的库不能再从 `0001` 开始回放。
+
 ```bash
 npm run d1:migrate:local
 npm run dev
 ```
+
+`npm run dev` 和 `npm run pages:dev` 启动前会构建 `dist/`。开发期间修改 HTML 或脚本后重新运行 `npm run build`，样式可单独运行 `npm run dev:css` 监听。
 
 默认访问：
 
@@ -90,8 +90,10 @@ npm run dev
 ## 5. 测试与覆盖率
 
 ```bash
+npm run lint
 npm test
 npm run test:coverage
+npm run benchmark:reads
 npm run validate:openapi
 ```
 
@@ -100,7 +102,6 @@ npm run validate:openapi
 ## 6. 生产部署
 
 ```bash
-npm run build
 npm run d1:migrate
 npm run deploy
 ```
@@ -113,9 +114,10 @@ npm run deploy
 - `0007_bound_public_insights_indexes.sql` 为公开心理热区接口补充带公开与时间范围约束的聚合索引。
 - `0008_replace_counseling_single_column_indexes.sql` 是已运行旧版 `0006` 环境的前向修复迁移，会替换早期单列索引为 `(category, distress_type)` 与 `(category, scene_tag)` 复合索引。
 - `0009_add_knowledge_items.sql` 新增动态公开知识库表、索引与三条初始心理支持建议。
-- `0010_add_admin_auth.sql` 新增 `admin_users` 与 `admin_password_reset_tokens`，并插入默认管理员 `admin/admin123`。上线后应立即用登录页重置或在 D1 中更新该账号密码。
+- `0010_add_admin_auth.sql` 新增 `admin_users` 与 `admin_password_reset_tokens`，并插入初始管理员。开放访问前应通过受控流程更新初始密码。
 - `0011_phase2_efficiency_sla_assignment.sql` 新增 `sla_rules` 表（含四个优先级初始规则）、`assign_rules` 表，以及 `issues` 表的 `assigned_at`、`sla_response_deadline`、`sla_resolution_deadline` 三列与对应索引。
-- 新数据库按迁移顺序执行即可；已经应用过旧版 `0006` 的远端数据库也需要继续执行到最新迁移。
+- `0012_issue_read_indexes.sql` 增加公开列表、热区日期和公开回复索引。索引会增加存储和写入维护成本。在目标环境核对迁移记录及读写延迟。
+- 先发布兼容两种 `updatedAt` 格式的 API，再更新后台页面，或使用同一次 Pages 部署。回滚时一起回滚页面和函数。
 
 预发数据库迁移：
 
@@ -129,9 +131,10 @@ npm run d1:migrate:preview
 
 1. `npm ci`
 2. `npm run build`
-3. `npm test`
-4. `npm run test:coverage`
-5. 上传 `output/coverage/` 作为 artifact
+3. `npm run lint`
+4. `npm test`
+5. `npm run test:coverage`
+6. 上传 `output/coverage/` 作为 artifact
 
 ## 8. 发布检查建议
 
@@ -145,7 +148,7 @@ npm run d1:migrate:preview
 - 确认 `RESEND_API_KEY` 已在目标环境配置，且 `support@calvin-xia.cn` 可作为 Resend 发件人与回复地址
 - 如需密码重置邮件投递到指定收件箱，确认 `ADMIN_RESET_EMAIL` 已配置
 - 确认 D1 与 KV 绑定存在
-- 执行 `0010_add_admin_auth.sql` 后，首次使用 `admin/admin123` 登录并立即更改默认密码
+- 执行 `0010_add_admin_auth.sql` 后，确认初始管理员已更换默认密码
 - 执行 `0011_phase2_efficiency_sla_assignment.sql` 后，在后台 SLA 规则页确认四条默认规则已创建，并按需调整响应与解决时间
 - `jieba-wasm` 为自动分配功能的中文分词依赖，首次调用时自动加载；加载失败会降级为 n-gram 分词，不影响服务可用性
 - 访问 `/health.html` 检查 D1 / KV 状态
@@ -159,12 +162,13 @@ npm run d1:migrate:preview
 - Swagger UI 的 CSS、bundle 与 preset 由 `scripts/build-swagger.mjs` 从 `swagger-ui-dist` 复制生成，不直接提交到 Git。
 - `docs/openapi.yaml` 在构建时由 `scripts/validate-openapi.mjs` 和 `@apidevtools/swagger-parser` 校验。
 - 如果修改了 `src/input.css`、侧边菜单布局样式，或者新增了页面里使用的 Tailwind 类名，发布前必须重新执行 `npm run build`。
-- 如果通过 Cloudflare Pages Dashboard 配置 Git 自动部署，建议将 Build command 设置为 `npm run build`，Build output directory 设置为 `.`
+- 如果通过 Cloudflare Pages Dashboard 配置 Git 自动部署，建议将 Build command 设置为 `npm run build`，Build output directory 设置为 `dist`。仅发布 `dist/`，不要上传仓库根目录。
+- 构建会重建 `dist/`，将页面引用的 JS 和 CSS 加上内容版本参数，并只复制公开资源。保持 `functions/` 在仓库根目录供 Pages 单独构建
 
 ## 10. 校园地图资产
 
 - 原始 GeoJSON 不在运行时加载，也不需要部署到公开路径。
 - 预处理脚本会过滤行政边界、异常城市要素和校园范围外要素，并只输出前端需要的几何、场景、名称和少量标签。
-- `storage/campus-care-map.json` 是固定路径静态文件；首页只有在用户展开地图面板后才请求该文件。
+- `storage/campus-care-map.json` 是固定路径静态文件；构建时仅去掉 JSON 排版空白。首页首次展开地图时加载，后续展开复用已生成的 SVG。
 - 该文件会随 Pages 静态资源部署；不要把原始 `export.geojson` 放入公开路径或作为运行时依赖。
 - 如果未来给地图资产配置长缓存，建议先引入带版本或哈希的文件名，避免固定路径缓存导致地图更新滞后。

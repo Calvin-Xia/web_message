@@ -19,14 +19,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Build stylesheet
+      - name: Build Pages site
         run: npm run build
+
+      - name: Lint
+        run: npm run lint
 
       - name: Run unit and integration tests
         run: npm test

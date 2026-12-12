@@ -11,6 +11,10 @@ import { assignStatsQuerySchema, formatZodError } from '../../../src/shared/vali
 
 const ALLOWED_METHODS = 'GET, OPTIONS';
 
+const STATUS_BUCKETS = {
+  submitted: 'pending', in_review: 'pending', in_progress: 'inProgress', resolved: 'resolved',
+};
+
 function hoursBetween(start, end) {
   const startTime = Date.parse(start);
   const endTime = Date.parse(end);
@@ -21,13 +25,14 @@ function hoursBetween(start, end) {
   return Math.round(((endTime - startTime) / 3600000) * 10) / 10;
 }
 
-function average(values) {
-  const filtered = values.filter((value) => Number.isFinite(value));
-  if (filtered.length === 0) {
-    return 0;
-  }
+function average({ total, count }) {
+  return count ? Math.round((total / count) * 10) / 10 : 0;
+}
 
-  return Math.round((filtered.reduce((sum, value) => sum + value, 0) / filtered.length) * 10) / 10;
+function addHours(sample, hours) {
+  if (hours == null) return;
+  sample.total += hours;
+  sample.count += 1;
 }
 
 function getIsoWeek(date) {
@@ -40,6 +45,7 @@ function getIsoWeek(date) {
 }
 
 function getTrendPeriod(value, period) {
+  if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     return null;
@@ -59,10 +65,8 @@ function createEmptyStatusCounts(username, displayName) {
     pending: 0,
     inProgress: 0,
     resolved: 0,
-    avgResponseTime: 0,
-    avgResolutionTime: 0,
-    responseSamples: [],
-    resolutionSamples: [],
+    responseSamples: { total: 0, count: 0 },
+    resolutionSamples: { total: 0, count: 0 },
   };
 }
 
@@ -90,35 +94,19 @@ function summarizeIssues(issues, users, period) {
   };
 
   for (const issue of issues) {
-    if (issue.status === 'in_progress') {
-      summary.inProgress += 1;
-    } else if (issue.status === 'resolved') {
-      summary.resolved += 1;
-    } else if (issue.status === 'submitted' || issue.status === 'in_review') {
-      summary.pending += 1;
-    }
-
     const username = issue.assigned_to || '未分配';
     if (!handlers.has(username)) {
       handlers.set(username, createEmptyStatusCounts(username, userLabels.get(username) || username));
     }
     const handler = handlers.get(username);
-    if (issue.status === 'in_progress') {
-      handler.inProgress += 1;
-    } else if (issue.status === 'resolved') {
-      handler.resolved += 1;
-    } else if (issue.status === 'submitted' || issue.status === 'in_review') {
-      handler.pending += 1;
+    const bucket = STATUS_BUCKETS[issue.status];
+    if (bucket) {
+      summary[bucket]++;
+      handler[bucket]++;
     }
 
-    const responseHours = hoursBetween(issue.created_at, issue.first_response_at);
-    const resolutionHours = hoursBetween(issue.created_at, issue.resolved_at);
-    if (responseHours != null) {
-      handler.responseSamples.push(responseHours);
-    }
-    if (resolutionHours != null) {
-      handler.resolutionSamples.push(resolutionHours);
-    }
+    addHours(handler.responseSamples, hoursBetween(issue.created_at, issue.first_response_at));
+    addHours(handler.resolutionSamples, hoursBetween(issue.created_at, issue.resolved_at));
 
     const createdPeriod = getTrendPeriod(issue.created_at, period);
     if (createdPeriod) {
@@ -182,7 +170,7 @@ export async function onRequest(context) {
     const { whereSql, bindings } = buildDateWhereClause(query, { tableAlias: 'issues', column: 'created_at' });
     const [issueRows, userRows] = await Promise.all([
       env.DB.prepare(`
-        SELECT *
+        SELECT status, assigned_to, created_at, first_response_at, resolved_at
         FROM issues
         ${whereSql}
         ORDER BY created_at ASC, id ASC

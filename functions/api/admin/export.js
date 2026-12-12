@@ -9,7 +9,6 @@ import { buildAdminIssueWhere } from '../../../src/shared/issueQueries.js';
 
 const ALLOWED_METHODS = 'GET, OPTIONS';
 const CURSOR_PAGE_SIZE = 1000;
-const NESTED_EXPORT_CHUNK_SIZE = 500;
 const MAX_EXPORT_ROWS = 5_000;
 // 管理端导出用于内部运营和审计留档，默认保留原始字段以避免二次核对时信息丢失。
 // 导出文件会落地到管理员本机，因此必须继续通过后台鉴权、限流和操作审计控制访问边界。
@@ -37,29 +36,6 @@ const EXPORT_HEADERS = [
 function createExportFilename(format) {
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
   return `issues_export_${stamp}.${format}`;
-}
-
-function mapExportRow(row) {
-  return [
-    row.id,
-    row.tracking_code,
-    row.name,
-    row.student_id,
-    row.content,
-    row.category,
-    row.distress_type,
-    row.scene_tag,
-    row.priority,
-    row.status,
-    row.is_public,
-    row.is_reported,
-    row.assigned_to,
-    row.first_response_at,
-    row.resolved_at,
-    row.created_at,
-    row.updated_at,
-    row.public_summary,
-  ];
 }
 
 function mapJsonIssue(row, { internalNotes = [], replies = [] } = {}) {
@@ -104,15 +80,6 @@ function groupByIssueId(rows, mapRow) {
   return grouped;
 }
 
-function chunkValues(values, size) {
-  const chunks = [];
-  for (let index = 0; index < values.length; index += size) {
-    chunks.push(values.slice(index, index + size));
-  }
-
-  return chunks;
-}
-
 async function loadNestedExportData(db, issueIds) {
   if (issueIds.length === 0) {
     return {
@@ -121,37 +88,29 @@ async function loadNestedExportData(db, issueIds) {
     };
   }
 
-  const noteRows = [];
-  const replyRows = [];
-
-  for (const chunk of chunkValues(issueIds, NESTED_EXPORT_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => '?').join(', ');
-    const [notes, replies] = await Promise.all([
-      db.prepare(`
-        SELECT id, issue_id, content, created_by, created_at
-        FROM issue_internal_notes
-        WHERE issue_id IN (${placeholders})
-        ORDER BY issue_id ASC, created_at DESC, id DESC
-      `)
-        .bind(...chunk)
-        .all(),
-      db.prepare(`
-        SELECT id, issue_id, update_type, old_value, new_value, content, is_public, created_by, created_at
-        FROM issue_updates
-        WHERE update_type = 'public_reply' AND issue_id IN (${placeholders})
-        ORDER BY issue_id ASC, created_at ASC, id ASC
-      `)
-        .bind(...chunk)
-        .all(),
-    ]);
-
-    noteRows.push(...(notes.results || []));
-    replyRows.push(...(replies.results || []));
-  }
+  const ids = JSON.stringify(issueIds);
+  const [notes, replies] = await Promise.all([
+    db.prepare(`
+      SELECT id, issue_id, content, created_by, created_at
+      FROM issue_internal_notes
+      WHERE issue_id IN (SELECT value FROM json_each(?))
+      ORDER BY issue_id ASC, created_at DESC, id DESC
+    `)
+      .bind(ids)
+      .all(),
+    db.prepare(`
+      SELECT id, issue_id, update_type, old_value, new_value, content, is_public, created_by, created_at
+      FROM issue_updates
+      WHERE update_type = 'public_reply' AND issue_id IN (SELECT value FROM json_each(?))
+      ORDER BY issue_id ASC, created_at ASC, id ASC
+    `)
+      .bind(ids)
+      .all(),
+  ]);
 
   return {
-    notesByIssueId: groupByIssueId(noteRows, mapInternalNote),
-    repliesByIssueId: groupByIssueId(replyRows, mapIssueUpdate),
+    notesByIssueId: groupByIssueId(notes.results || [], mapInternalNote),
+    repliesByIssueId: groupByIssueId(replies.results || [], mapIssueUpdate),
   };
 }
 
@@ -224,11 +183,12 @@ export async function onRequest(context) {
       .first();
     const total = Number(totalRow?.total) || 0;
 
+    const tooManyRows = () => errorResponse(`导出结果超过 ${MAX_EXPORT_ROWS} 条，请缩小筛选范围后重试`, {
+      status: 413,
+      headers: authResult.corsHeaders,
+    });
     if (total > MAX_EXPORT_ROWS) {
-      return errorResponse(`导出结果超过 ${MAX_EXPORT_ROWS} 条，请缩小筛选范围后重试`, {
-        status: 413,
-        headers: authResult.corsHeaders,
-      });
+      return tooManyRows();
     }
 
     const rows = [];
@@ -239,25 +199,7 @@ export async function onRequest(context) {
         ? `${whereSql} AND issues.id > ?`
         : 'WHERE issues.id > ?';
       const batch = await env.DB.prepare(`
-        SELECT
-          issues.id,
-          issues.tracking_code,
-          issues.name,
-          issues.student_id,
-          issues.content,
-          issues.category,
-          issues.distress_type,
-          issues.scene_tag,
-          issues.priority,
-          issues.status,
-          issues.is_public,
-          issues.is_reported,
-          issues.assigned_to,
-          issues.first_response_at,
-          issues.resolved_at,
-          issues.created_at,
-          issues.updated_at,
-          issues.public_summary
+        SELECT ${EXPORT_HEADERS.map((column) => `issues.${column}`).join(', ')}
         FROM issues
         ${cursorWhere}
         ORDER BY issues.id ASC
@@ -271,7 +213,13 @@ export async function onRequest(context) {
         break;
       }
 
+      if (rows.length + batchRows.length > MAX_EXPORT_ROWS) {
+        return tooManyRows();
+      }
       rows.push(...batchRows);
+      if (batchRows.length < CURSOR_PAGE_SIZE) {
+        break;
+      }
       lastId = Number(batchRows[batchRows.length - 1].id);
     }
 
@@ -279,7 +227,7 @@ export async function onRequest(context) {
     const filename = createExportFilename(query.format);
     const content = query.format === 'json'
       ? await createJsonExportContent(env.DB, rows, query, now)
-      : createCsvContent(EXPORT_HEADERS, rows.map(mapExportRow));
+      : createCsvContent(EXPORT_HEADERS, rows.map((row) => EXPORT_HEADERS.map((key) => row[key])));
     const contentType = query.format === 'json'
       ? 'application/json; charset=utf-8'
       : 'text/csv; charset=utf-8';

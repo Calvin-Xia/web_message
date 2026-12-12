@@ -22,6 +22,13 @@ async function loadFrontendUx() {
 }
 
 describe('phase 4 shared UX helpers', () => {
+  it('escapes attribute delimiters and highlights raw matches without splitting entities', async () => {
+    const { escapeHtml, highlightText } = await loadFrontendUx();
+    expect(escapeHtml(`"'<>&`)).toBe('&quot;&#39;&lt;&gt;&amp;');
+    expect(highlightText('A & B', '&')).toBe('A <mark class="highlight-mark">&amp;</mark> B');
+    expect(highlightText('<a>', 'lt')).toBe('&lt;a&gt;');
+  });
+
   it('retries transient failures with exponential backoff', async () => {
     const ux = await loadFrontendUx();
 
@@ -210,7 +217,7 @@ describe('phase 4 page integration', () => {
     const publicScript = readSource('public-app.js');
     const adminScript = readSource('admin-app.js');
     const healthScript = readSource('health-app.js');
-    const trackingPage = readSource('tracking.html');
+    const trackingPage = readSource('tracking-app.js');
     const adminPage = readSource('admin.html');
 
     [publicScript, adminScript, healthScript, trackingPage].forEach((source) => {
@@ -226,7 +233,8 @@ describe('phase 4 page integration', () => {
   });
 
   it('provides horizontal timeline controls and lazy image loading', () => {
-    const tracking = readSource('tracking.html');
+    const tracking = readSource('tracking-app.js');
+    expect(readSource('tracking.html')).toContain('src="/assets/tracking-app.js"');
     const admin = readSource('admin-app.js');
     const pages = ['index.html', 'tracking.html', 'admin.html', 'health.html']
       .map(readSource)

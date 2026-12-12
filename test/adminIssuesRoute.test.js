@@ -65,13 +65,10 @@ describe('admin issues route', () => {
       assigned_to: 'admin1',
       first_response_at: null,
       resolved_at: null,
-      has_notes: 1,
-      has_replies: 0,
       note_count: 2,
       reply_count: 0,
     };
     const { db, statements } = createDbMock([
-      { first: { total: 1 } },
       { all: { results: [issueRow] } },
       {
         first: {
@@ -86,7 +83,7 @@ describe('admin issues route', () => {
           closed_count: 0,
         },
       },
-      { all: { results: [{ assigned_to: 'admin1' }] } },
+      { all: { results: [{ username: 'admin1' }] } },
     ]);
     const request = new Request('http://localhost/api/admin/issues?status=submitted&startDate=2026-03-01&endDate=2026-03-11&hasNotes=true&sortField=createdAt&sortOrder=desc', {
       headers: {
@@ -102,13 +99,16 @@ describe('admin issues route', () => {
     expect(payload.success).toBe(true);
     expect(payload.data.items).toHaveLength(1);
 
-    const [totalStatement, listStatement, statsStatement] = statements;
-    expect(totalStatement.bindings).toEqual(['submitted', '2026-03-01', '2026-03-11']);
-    expect(statsStatement.bindings).toEqual(totalStatement.bindings);
-    expect(listStatement.bindings.slice(0, -2)).toEqual(totalStatement.bindings);
-    expect(totalStatement.sql).toContain('FROM (SELECT issues.* FROM issues');
-    expect(totalStatement.sql).toContain('issues.status IN (?)');
-    expect(totalStatement.sql).toContain('EXISTS (SELECT 1 FROM issue_internal_notes notes WHERE notes.issue_id = issues.id)');
+    expect(payload.data.items[0]).toMatchObject({ hasNotes: true, hasReplies: false });
+    expect(payload.data.pagination.total).toBe(payload.data.stats.total);
+    expect(payload.data.meta.availableAssignees).toEqual(['admin1']);
+    expect(statements).toHaveLength(3);
+    const [listStatement, statsStatement] = statements;
+    expect(statsStatement.bindings).toEqual(['submitted', '2026-03-01', '2026-03-11']);
+    expect(listStatement.bindings.slice(0, -2)).toEqual(statsStatement.bindings);
+    expect(statsStatement.sql).toContain('FROM (SELECT issues.* FROM issues');
+    expect(statsStatement.sql).toContain('issues.status IN (?)');
+    expect(statsStatement.sql).toContain('EXISTS (SELECT 1 FROM issue_internal_notes notes WHERE notes.issue_id = issues.id)');
     expect(statsStatement.sql).toContain('filtered_issues.status');
   });
 

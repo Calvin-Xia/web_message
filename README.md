@@ -1,22 +1,6 @@
 # 问题反馈系统
 
-一个基于 Cloudflare Pages Functions、D1 与 KV 的校园问题反馈系统。当前仓库已经覆盖公开提交与追踪、后台运营台、SLA 监控与自动分配、动态知识库、心理咨询热区、健康检查、测试基建与安全加固。
-
-## 当前状态
-
-- `/api/health` 已扩展为结构化健康检查接口，覆盖 D1、KV、延迟、趋势、告警规则与脱敏错误日志。
-- `/health.html` 已升级为健康检查面板，支持服务状态、关键指标、限流命中率与响应时间趋势展示。
-- API 层新增统一安全头与 HTTPS 强制跳转保护，后台接口继续使用受控 CORS 与 Bearer 鉴权。
-- 后台认证已升级为多用户账号 + JWT，保留共享密钥备用入口，并提供登录、登出、密码重置和用户管理 API。
-- 首页与后台页已接入共享侧边菜单：桌面端左侧常驻导航，移动端左下角圆形入口打开抽屉式导航，并通过 `side-nav.js` 维护打开状态、键盘关闭和当前分区高亮。
-- 公开首页已接入校园心理压力热区与懒加载校园矢量地图，地图使用预处理静态 GeoJSON 资产与 `/api/insights` 聚合数据渲染。
-- 公开知识库已改为 D1 动态内容，后台可新增、编辑、禁用或删除知识条目，并与心理困扰类别关联。
-- SLA 规则管理已上线：按优先级配置响应与解决截止时间，提交时自动写入截止时间，后台可查看即将超时与已超时问题。
-- 自动分配规则已上线：按分类与关键词匹配处理人，公开提交时自动写入 `assigned_to`，支持中文分词关键词匹配（jieba-wasm，失败时降级为 n-gram）。
-- 批量更新已上线：后台可一次性更新最多 100 条问题的状态、优先级与处理人，使用乐观并发校验避免覆盖冲突。
-- 分配统计已上线：按处理人展示待处理、进行中、已解决数量与平均响应/解决时间，支持按周/月趋势。
-- Vitest 已覆盖核心 API、共享工具、校园地图规则和前端数据处理辅助逻辑，并可生成覆盖率报告。
-- GitHub Actions CI 已配置，提交或 PR 会自动构建样式、执行测试并上传覆盖率产物。
+基于 Cloudflare Pages Functions、D1 和 KV 的校园问题反馈系统。浏览器使用原生 JavaScript 和 Tailwind CSS，静态发布目录为 `dist/`。
 
 ## 核心能力
 
@@ -43,8 +27,8 @@ flowchart LR
     Static --> API["Pages Functions /v1/api/*"]
     Static --> MapAsset["/storage/campus-care-map.json\npreprocessed campus vector data"]
     AdminUI --> API
-    API --> D1["Cloudflare D1\nissues / updates / notes / knowledge_items / admin_actions / sla_rules / assign_rules"]
-    API --> KV["Cloudflare KV\nrate limit + observability snapshot"]
+    API --> D1["Cloudflare D1\nissues / updates / notes / knowledge_items / admin_actions / sla_rules / assign_rules / rate limits / observations"]
+    API --> KV["Cloudflare KV\nJWT blacklist + rate limit fallback"]
     API --> Health["/v1/api/health\nservices + metrics + alerts"]
 ```
 
@@ -70,36 +54,7 @@ flowchart LR
 
 ### API
 
-当前规范版本为 v1，canonical 前缀为 `/v1/api`。旧 `/api/*` 请求通过
-`308` 跳转兼容；下面列出 canonical 路径。
-
-- `GET /v1/api/health`
-- `GET/POST /v1/api/issues`
-- `GET /v1/api/issues/:trackingCode`
-- `GET /v1/api/insights`
-- `GET /v1/api/knowledge`
-- `POST /v1/api/admin/auth/login`
-- `POST /v1/api/admin/auth/logout`
-- `POST /v1/api/admin/auth/forgot-password`
-- `POST /v1/api/admin/auth/reset-password`
-- `GET/POST /v1/api/admin/users`
-- `PATCH/DELETE /v1/api/admin/users/:id`
-- `GET /v1/api/admin/issues`
-- `GET/PATCH /v1/api/admin/issues/:id`
-- `POST /v1/api/admin/issues/:id/notes`
-- `POST /v1/api/admin/issues/:id/replies`
-- `POST /v1/api/admin/issues/batch`
-- `GET/POST /v1/api/admin/sla/rules`
-- `PATCH /v1/api/admin/sla/rules/:id`
-- `GET /v1/api/admin/sla/violations`
-- `GET/POST /v1/api/admin/assign-rules`
-- `PATCH/DELETE /v1/api/admin/assign-rules/:id`
-- `GET /v1/api/admin/assign-stats`
-- `GET/POST /v1/api/admin/knowledge`
-- `PATCH/DELETE /v1/api/admin/knowledge/:id`
-- `GET /v1/api/admin/actions`
-- `GET /v1/api/admin/export`
-- `GET /v1/api/admin/metrics`
+当前规范版本为 v1，canonical 前缀为 `/v1/api`。旧 `/api/*` 请求通过 `308` 跳转兼容，OPTIONS 保留原路径。
 
 详细契约见 [docs/API.md](./docs/API.md) 与 [docs/openapi.yaml](./docs/openapi.yaml)。
 
@@ -116,20 +71,15 @@ flowchart LR
 
 本地示例见 `.dev.vars.example`。
 
-## 开发命令
+## 本地开发
 
-```bash
-npm ci
-npm run build
-npm run validate:openapi
-npm run dev
-npm test
-npm run test:coverage
-npm run d1:migrate:local
-```
+使用 Node.js 22.13+（CI 使用 22.x）或 24.x。运行 `npm ci` 后按 [部署文档](./docs/DEPLOYMENT.md) 配置本地变量。空库使用 `npm run d1:migrate:local`，然后运行 `npm run dev`。已有库先核对迁移历史，首个迁移会重建业务表。
 
-## 测试与验证
+## 构建与验证
 
+- `npm run build` 同步页面、样式、脚本、地图和 API 文档到 `dist/`。Pages Functions 仍位于根目录的 `functions/`。
+- `npm run lint` 检查源码。
+- `npm run benchmark:reads` 在内存 SQLite 上比较启用 0012 索引前后的实际列表和热区 SQL。使用 10 万条合成数据，校验结果相同后报告 21 次热运行的中位耗时。该基准不包含网络、限流或浏览器渲染。
 - `npm test`：执行全部 Vitest 用例
 - `npm run test:coverage`：输出 `output/coverage/` 覆盖率报告
 - `npm run build:js`：生成 `assets/` 下的压缩页面入口与哈希共享 ESM chunk

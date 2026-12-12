@@ -1,9 +1,21 @@
+import { getAllowedTransitionStatuses } from './src/shared/constants.js';
 import { closeSideNav } from './side-nav.js';
-import { distressTypeLabels, sceneTagLabels } from './src/shared/labels.js';
-import { renderSkeleton, retryFetch } from './frontend-ux.js';
+import { categoryLabels, distressTypeLabels, priorityLabels, sceneTagLabels, statusLabels } from './src/shared/labels.js';
+import {
+  escapeHtml,
+  formatDate,
+  highlightText,
+  loadStorageArray,
+  renderFeedbackBox,
+  renderPagination,
+  renderSkeleton,
+  retryFetchWithTimeout,
+  saveStorageArray,
+  setButtonBusy,
+} from './frontend-ux.js';
 
 const API_BASE = '/v1/api';
-const REQUEST_TIMEOUT = 15000;
+const fetchWithTimeout = (url, options, timeout = 15000) => retryFetchWithTimeout(url, options, timeout);
 const ADMIN_TOKEN_KEY = 'admin_token';
 const ADMIN_USER_KEY = 'admin_user';
 const ADMIN_EXPIRES_AT_KEY = 'admin_expires_at';
@@ -11,17 +23,7 @@ const SHARED_SECRET_KEY = 'issue-admin-secret';
 const SEARCH_HISTORY_KEY = 'issue-admin-search-history';
 const EXPORT_HISTORY_KEY = 'issue-admin-export-history';
 const MAX_HISTORY_ITEMS = 8;
-const statusLabels = { submitted: '已提交', in_review: '审核中', in_progress: '处理中', resolved: '已解决', closed: '已关闭' };
-const categoryLabels = { academic: '学业相关', facility: '设施问题', service: '服务咨询', complaint: '投诉建议', counseling: '心理咨询', other: '其他' };
-const priorityLabels = { low: '低', normal: '普通', high: '高', urgent: '紧急' };
 const slaStatusLabels = { normal: '正常', warning: '即将超时', violated: '已超时' };
-const statusTransitions = {
-  submitted: ['submitted', 'in_review', 'closed'],
-  in_review: ['in_review', 'in_progress', 'closed'],
-  in_progress: ['in_progress', 'resolved', 'closed'],
-  resolved: ['resolved', 'closed', 'in_progress'],
-  closed: ['closed'],
-};
 const statusColors = {
   submitted: '#2457d6',
   in_review: '#d98a17',
@@ -88,16 +90,6 @@ const state = {
 let copyHintTimer = null;
 let lastDrawerTrigger = null;
 
-function loadStorageArray(key) {
-  try {
-    const value = window.localStorage.getItem(key);
-    const parsed = value ? JSON.parse(value) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 function loadStoredUser() {
   try {
     const value = window.localStorage.getItem(ADMIN_USER_KEY);
@@ -105,90 +97,6 @@ function loadStoredUser() {
   } catch {
     return null;
   }
-}
-
-function saveStorageArray(key, value) {
-  window.localStorage.setItem(key, JSON.stringify(value));
-}
-
-function escapeHtml(value) {
-  const div = document.createElement('div');
-  div.textContent = value ?? '';
-  return div.innerHTML;
-}
-
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function renderFeedbackBox(message, type = 'info') {
-  const tone = {
-    success: 'feedback-box--success',
-    error: 'feedback-box--error',
-    info: 'feedback-box--info',
-    loading: 'feedback-box--loading',
-  };
-  const role = type === 'error' ? 'alert' : 'status';
-  const content = type === 'loading'
-    ? `<span class="loading-dots">${escapeHtml(message)}</span>`
-    : escapeHtml(message);
-  return `<div class="feedback-box ${tone[type] || tone.info}" role="${role}">${content}</div>`;
-}
-
-function setButtonBusy(button, busy, loadingText, idleText = button.dataset.originalText || button.textContent.trim()) {
-  if (!(button instanceof HTMLElement)) {
-    return;
-  }
-
-  if (busy) {
-    const width = Math.ceil(button.getBoundingClientRect().width);
-    if (width > 0) {
-      button.style.width = `${width}px`;
-    }
-    button.dataset.originalText = idleText;
-    button.disabled = true;
-    button.classList.add('button-busy');
-    button.setAttribute('aria-busy', 'true');
-    button.textContent = loadingText;
-    return;
-  }
-
-  button.disabled = false;
-  button.classList.remove('button-busy');
-  button.removeAttribute('aria-busy');
-  button.style.width = '';
-  button.textContent = idleText;
-}
-
-function highlightText(value, query) {
-  const safeValue = escapeHtml(value ?? '');
-  const normalized = String(query || '').trim();
-  if (!normalized) {
-    return safeValue;
-  }
-
-  const tokens = Array.from(new Set(normalized.split(/\s+/).filter(Boolean).map(escapeRegExp)));
-  if (tokens.length === 0) {
-    return safeValue;
-  }
-
-  return safeValue.replace(new RegExp(`(${tokens.join('|')})`, 'ig'), '<mark class="highlight-mark">$1</mark>');
-}
-
-function formatDate(value) {
-  if (!value) {
-    return '-';
-  }
-
-  return new Date(value).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
 }
 
 function formatDuration(seconds) {
@@ -257,20 +165,6 @@ function summarizeFilters(filters) {
   if (filters.assignedTo) summary.push(`指派 ${filters.assignedTo}`);
   if (filters.slaStatus) summary.push(`SLA ${slaStatusLabels[filters.slaStatus] || filters.slaStatus}`);
   return summary.length ? summary.join(' · ') : '全部数据';
-}
-
-async function fetchWithTimeout(url, options = {}, timeout = REQUEST_TIMEOUT) {
-  const request = async () => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), timeout);
-    try {
-      return await fetch(url, { ...options, signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  const method = String(options.method || 'GET').toUpperCase();
-  return method === 'GET' ? retryFetch(request) : request();
 }
 
 async function apiFetch(path, options = {}) {
@@ -706,32 +600,6 @@ function renderQueueSummary(pagination, filters) {
   document.getElementById('queueSummary').textContent = `共 ${pagination.total} 条 · 第 ${pagination.page} / ${Math.max(pagination.totalPages, 1)} 页 · ${summarizeFilters(filters)}`;
 }
 
-function renderPagination(container, pagination, onChange) {
-  if (!pagination || pagination.totalPages <= 1) {
-    container.innerHTML = '';
-    return;
-  }
-
-  const { page, totalPages } = pagination;
-  const start = Math.max(1, page - 2);
-  const end = Math.min(totalPages, start + 4);
-  const buttons = [`<button class="ghost-button rounded-full px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40" data-page="${page - 1}" aria-label="上一页" ${page === 1 ? 'disabled' : ''}>上一页</button>`];
-  for (let current = start; current <= end; current += 1) {
-    const active = current === page;
-    buttons.push(`<button class="rounded-full px-4 py-2 text-sm font-semibold ${active ? 'bg-[#172033] text-white' : 'ghost-button text-[#172033]'}" data-page="${current}" aria-label="第 ${current} 页" ${active ? 'aria-current="page" disabled' : ''}>${current}</button>`);
-  }
-  buttons.push(`<button class="ghost-button rounded-full px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40" data-page="${page + 1}" aria-label="下一页" ${page === totalPages ? 'disabled' : ''}>下一页</button>`);
-  container.innerHTML = `<nav class="flex flex-wrap items-center justify-center gap-2" aria-label="后台问题分页">${buttons.join('')}</nav>`;
-  container.querySelectorAll('button[data-page]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const nextPage = Number(button.dataset.page);
-      if (Number.isFinite(nextPage) && nextPage >= 1 && nextPage <= totalPages && nextPage !== page) {
-        onChange(nextPage);
-      }
-    });
-  });
-}
-
 function renderMetrics(metrics) {
   state.metrics = metrics;
   const overview = metrics.overview || {};
@@ -944,8 +812,9 @@ function buildBatchPayload() {
   if (assignedTo) updates.assignedTo = assignedTo;
 
   const selectedIds = getSelectedIssueIds();
-  const selectedIssues = state.issues.filter((item) => selectedIds.includes(item.id));
-  const updatedAt = selectedIssues.reduce((latest, item) => (item.updatedAt > latest ? item.updatedAt : latest), '');
+  const updatedAt = Object.fromEntries(state.issues
+    .filter((item) => state.selectedIssueIds.has(item.id))
+    .map((item) => [item.id, item.updatedAt]));
 
   return {
     issueIds: selectedIds,
@@ -1018,7 +887,8 @@ function renderIssueList(items, pagination) {
   const filters = getFilters();
   const container = document.getElementById('issuesList');
   state.issues = items;
-  state.selectedIssueIds = new Set([...state.selectedIssueIds].filter((id) => items.some((item) => item.id === id)));
+  const visibleIds = new Set(items.map((item) => item.id));
+  state.selectedIssueIds = new Set([...state.selectedIssueIds].filter((id) => visibleIds.has(id)));
   updateSearchSuggestions();
   renderActiveFilterChips(filters);
   renderQueueSummary(pagination, filters);
@@ -1098,7 +968,7 @@ function renderIssueList(items, pagination) {
     });
   });
 
-  renderPagination(document.getElementById('paginationContainer'), pagination, (nextPage) => loadDashboard(nextPage, { refreshMetrics: false }).catch((error) => setNotification('adminNotification', error.message, 'error')));
+  renderPagination(document.getElementById('paginationContainer'), pagination, '后台问题分页', (nextPage) => loadDashboard(nextPage, { refreshMetrics: false }).catch((error) => setNotification('adminNotification', error.message, 'error')));
   syncBatchToolbar();
 }
 
@@ -1572,7 +1442,6 @@ async function loadSlaRules() {
     state.slaRules = data.items || [];
     renderSlaRules();
     setNotification('slaNotification', '');
-    await loadSlaAlerts();
     return data;
   } catch (error) {
     state.slaRules = [];
@@ -1630,7 +1499,7 @@ async function submitSlaRuleForm(event) {
       body: JSON.stringify(payload),
     });
     closeSlaRuleModal();
-    await loadSlaRules();
+    await Promise.all([loadSlaRules(), loadSlaAlerts()]);
     setNotification('slaNotification', 'SLA 规则已更新。', 'success');
   } catch (error) {
     setNotification('slaNotification', error.message, 'error');
@@ -1854,11 +1723,10 @@ async function loadAssignStats() {
   }
 }
 
-async function loadPhase2AdminData() {
+async function loadAdminRules() {
   await Promise.all([
     loadSlaRules(),
     loadAssignRules(),
-    loadAssignStats(),
   ]);
 }
 
@@ -1945,7 +1813,7 @@ function closeDrawer() {
 }
 
 function buildStatusOptions(current) {
-  const allowed = statusTransitions[current] || [current];
+  const allowed = getAllowedTransitionStatuses(current, { includeCurrent: true });
   return allowed.map((status) => `<option value="${status}">${escapeHtml(statusLabels[status] || status)}</option>`).join('');
 }
 
@@ -2079,7 +1947,7 @@ function renderDrawer(detail) {
       </div>
       <div id="drawerNotification" aria-live="polite" aria-atomic="true"></div>
       <div class="grid gap-4 md:grid-cols-2">
-        <label class="space-y-2 text-sm font-medium text-[#25314a]"><span>状态</span><select id="detailStatus" class="field-shell h-11 w-full rounded-2xl px-4 text-sm">${buildStatusOptions(detail.status)}</select><span class="block text-xs leading-6 text-[#72809a]">允许流转：${escapeHtml((statusTransitions[detail.status] || [detail.status]).map((status) => statusLabels[status] || status).join('、'))}</span></label>
+        <label class="space-y-2 text-sm font-medium text-[#25314a]"><span>状态</span><select id="detailStatus" class="field-shell h-11 w-full rounded-2xl px-4 text-sm">${buildStatusOptions(detail.status)}</select><span class="block text-xs leading-6 text-[#72809a]">允许流转：${escapeHtml(getAllowedTransitionStatuses(detail.status, { includeCurrent: true }).map((status) => statusLabels[status] || status).join('、'))}</span></label>
         <label class="space-y-2 text-sm font-medium text-[#25314a]"><span>分类</span><select id="detailCategory" class="field-shell h-11 w-full rounded-2xl px-4 text-sm">${Object.entries(categoryLabels).map(([value, label]) => `<option value="${value}" ${detail.category === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
         <label class="space-y-2 text-sm font-medium text-[#25314a]"><span>优先级</span><select id="detailPriority" class="field-shell h-11 w-full rounded-2xl px-4 text-sm">${Object.entries(priorityLabels).map(([value, label]) => `<option value="${value}" ${detail.priority === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
         <label class="space-y-2 text-sm font-medium text-[#25314a]"><span>指派人</span><input id="detailAssignedTo" list="assigneeSuggestions" class="field-shell h-11 w-full rounded-2xl px-4 text-sm" value="${escapeHtml(detail.assignedTo || '')}" placeholder="可留空清除"></label>
@@ -2323,7 +2191,7 @@ async function login(secretKey) {
     await Promise.all([
       loadDashboard(state.page, { refreshMetrics: false }),
       loadKnowledgeItems(),
-      loadPhase2AdminData(),
+      loadAdminRules(),
     ]);
     showAuthenticatedShell();
     loadUsers();
@@ -2516,7 +2384,7 @@ if (storedToken) {
   Promise.all([
     loadDashboard(state.page, { refreshMetrics: false }),
     loadKnowledgeItems(),
-    loadPhase2AdminData(),
+    loadAdminRules(),
   ])
     .then(() => loadUsers())
     .catch((error) => setNotification('adminNotification', error.message, 'error'));

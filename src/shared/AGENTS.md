@@ -1,11 +1,14 @@
 # Shared Backend Helpers
 
-25 modules imported by both Pages Functions (server) and browser scripts (client).
+Shared modules used by Pages Functions and browser scripts.
 
 ## Module Inventory
 
 | Module | Purpose | Browser-Safe |
 |--------|---------|:------------:|
+| `adminUsers.js` | Admin user queries and mapping. | ✗ |
+| `jwt.js` | JWT signing, verification and KV revocation. | ✗ |
+| `password.js` | Password hashing and comparison. | ✗ |
 | `assignment.js` | Auto-assignment rules, Chinese text segmentation (jieba-wasm), keyword matching. | ✗ |
 | `auth.js` | Admin Bearer auth + origin policy. Re-exports from `corsConfig.js` for compatibility. | ✗ |
 | `constants.js` | Enum arrays: `STATUS_VALUES`, `CATEGORY_VALUES`, `PRIORITY_VALUES`, `SLA_STATUS_VALUES`, `ASSIGN_STATS_PERIOD_VALUES`, etc. | ✓ |
@@ -16,8 +19,8 @@
 | `issueQueries.js` | SQL WHERE/ORDER builders for issue queries. Includes SLA status filters and legacy sort maps. | ✗ |
 | `knowledgeData.js` | Knowledge base data helpers. | ✗ |
 | `labels.js` | Display label mappings (categories, status, distress types). | ✓ |
-| `observability.js` | Request recording, error log extraction. | ✗ |
-| `rateLimit.js` | KV-backed rate limiting with D1 fallback. Includes `adminBatch` config. | ✗ |
+| `observability.js` | D1 request recording, trend aggregation and sanitized error logs. | ✗ |
+| `rateLimit.js` | D1 rate limiting with KV fallback. Includes `adminBatch` config. | ✗ |
 | `request.js` | `parseJsonBody()` and request utilities. | ✗ |
 | `response.js` | `successResponse`, `errorResponse`, `notFoundResponse` envelope helpers. | ✗ |
 | `security.js` | HTTPS enforcement, security headers. | ✗ |
@@ -31,19 +34,6 @@
 | `campusMapProjection.js` | Campus map projection constants. | ✓ |
 | `campusMapResponse.js` | Campus map response parsing. | ✓ |
 | `campusMapRules.js` | Campus map business rules. | ✓ |
-
-## Import Patterns
-
-```js
-// In Pages Functions (server)
-import { authorizeAdminRequest } from '../../shared/auth.js';
-import { successResponse, errorResponse } from '../../shared/response.js';
-import { issueSchema } from '../../shared/validation.js';
-
-// In browser scripts (client)
-import { CATEGORY_LABELS, STATUS_LABELS } from './src/shared/labels.js';
-import { normalizeHeatValue } from './src/shared/campusMapHeat.js';
-```
 
 ## Key Conventions
 

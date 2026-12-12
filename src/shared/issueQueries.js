@@ -8,12 +8,7 @@ const STATUS_SORT_SQL = "CASE {column} WHEN 'submitted' THEN 1 WHEN 'in_review' 
 const PRIORITY_SORT_SQL = "CASE {column} WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 WHEN 'low' THEN 4 ELSE 5 END";
 const SLA_RESPONSE_PENDING_SQL = "issues.first_response_at IS NULL AND issues.sla_response_deadline IS NOT NULL";
 const SLA_RESOLUTION_PENDING_SQL = "issues.status NOT IN ('resolved', 'closed') AND issues.sla_resolution_deadline IS NOT NULL";
-const LEGACY_ADMIN_SORT_MAP = {
-  newest: { sortField: 'createdAt', sortOrder: 'desc' },
-  oldest: { sortField: 'createdAt', sortOrder: 'asc' },
-  updated: { sortField: 'updatedAt', sortOrder: 'desc' },
-};
-const LEGACY_PUBLIC_SORT_MAP = {
+const LEGACY_SORT_MAP = {
   newest: { sortField: 'createdAt', sortOrder: 'desc' },
   oldest: { sortField: 'createdAt', sortOrder: 'asc' },
   updated: { sortField: 'updatedAt', sortOrder: 'desc' },
@@ -184,40 +179,31 @@ export function buildPublicIssueWhere(filters, { tableAlias = 'issues' } = {}) {
   };
 }
 
-export function resolveAdminOrderBy({ sort, sortField, sortOrder }, { tableAlias = 'issues' } = {}) {
+function resolveIssueOrderBy({ sort, sortField, sortOrder }, tableAlias, specialField) {
   const fallback = { sortField: 'createdAt', sortOrder: 'desc' };
   const resolved = sortField
     ? { sortField, sortOrder: sortOrder ?? fallback.sortOrder }
-    : resolveLegacySort(sort, LEGACY_ADMIN_SORT_MAP, fallback);
+    : resolveLegacySort(sort, LEGACY_SORT_MAP, fallback);
   const order = normalizeSortOrder(resolved.sortOrder, fallback.sortOrder);
 
   if (resolved.sortField === 'updatedAt') {
     return `${getColumnName(tableAlias, 'updated_at')} ${order}, ${getColumnName(tableAlias, 'id')} ${order}`;
   }
 
-  if (resolved.sortField === 'priority') {
-    return `${getPrioritySortExpression(getColumnName(tableAlias, 'priority'))} ${order}, ${getColumnName(tableAlias, 'updated_at')} DESC, ${getColumnName(tableAlias, 'id')} DESC`;
+  if (resolved.sortField === specialField) {
+    const expression = specialField === 'priority' ? getPrioritySortExpression : getStatusSortExpression;
+    return `${expression(getColumnName(tableAlias, specialField))} ${order}, ${getColumnName(tableAlias, 'updated_at')} DESC, ${getColumnName(tableAlias, 'id')} DESC`;
   }
 
   return `${getColumnName(tableAlias, 'created_at')} ${order}, ${getColumnName(tableAlias, 'id')} ${order}`;
 }
 
-export function resolvePublicOrderBy({ sort, sortField, sortOrder }, { tableAlias = 'issues' } = {}) {
-  const fallback = { sortField: 'createdAt', sortOrder: 'desc' };
-  const resolved = sortField
-    ? { sortField, sortOrder: sortOrder ?? fallback.sortOrder }
-    : resolveLegacySort(sort, LEGACY_PUBLIC_SORT_MAP, fallback);
-  const order = normalizeSortOrder(resolved.sortOrder, fallback.sortOrder);
+export function resolveAdminOrderBy(query, { tableAlias = 'issues' } = {}) {
+  return resolveIssueOrderBy(query, tableAlias, 'priority');
+}
 
-  if (resolved.sortField === 'updatedAt') {
-    return `${getColumnName(tableAlias, 'updated_at')} ${order}, ${getColumnName(tableAlias, 'id')} ${order}`;
-  }
-
-  if (resolved.sortField === 'status') {
-    return `${getStatusSortExpression(getColumnName(tableAlias, 'status'))} ${order}, ${getColumnName(tableAlias, 'updated_at')} DESC, ${getColumnName(tableAlias, 'id')} DESC`;
-  }
-
-  return `${getColumnName(tableAlias, 'created_at')} ${order}, ${getColumnName(tableAlias, 'id')} ${order}`;
+export function resolvePublicOrderBy(query, { tableAlias = 'issues' } = {}) {
+  return resolveIssueOrderBy(query, tableAlias, 'status');
 }
 
 export function isSupportedLegacyAdminSort(value) {
